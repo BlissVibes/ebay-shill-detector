@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>eBay Shill Detector</title>
+  <style>
+    body { width: 300px; margin: 0; padding: 12px; background: #0f172a; color: #f8fafc; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; font-size: 12px; }
+    h1 { font-size: 14px; margin: 0 0 10px; color: #34d399; }
+    label { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+    select, button { background: #1e293b; color: #f8fafc; border: 1px solid #334155; border-radius: 6px; padding: 4px 8px; font-size: 11px; }
+    button { cursor: pointer; font-weight: 600; }
+    button:hover { background: #334155; }
+    .list { max-height: 180px; overflow-y: auto; border-top: 1px solid #1e293b; margin-top: 8px; padding-top: 8px; }
+    .item { background: #1e293b; border-radius: 6px; padding: 6px 8px; margin-bottom: 6px; }
+    .flagged { border-left: 3px solid #ef4444; }
+    .suspicious { border-left: 3px solid #f59e0b; }
+    .clean { border-left: 3px solid #10b981; }
+    .muted { color: #94a3b8; font-size: 11px; }
+    .row { display: flex; gap: 6px; margin-top: 8px; }
+  </style>
+</head>
+<body>
+  <h1>🛡️ eBay Shill Detector</h1>
+  <label>
+    <span>Search Filter Mode</span>
+    <select id="filterMode">
+      <option value="badge">Badge Only</option>
+      <option value="dim">Dim Listing</option>
+      <option value="hide">Hide Listing</option>
+    </select>
+  </label>
+  <label>
+    <span>Flag 0-Feedback Sellers</span>
+    <input type="checkbox" id="flagZeroFeedback" />
+  </label>
+  <label>
+    <span>Flag Classified Ads</span>
+    <input type="checkbox" id="flagClassifieds" />
+  </label>
+  <label>
+    <span>Auto-Show Overlay on eBay</span>
+    <input type="checkbox" id="autoOverlay" />
+  </label>
+
+  <div class="list" id="flagList"><div class="muted">No sellers scanned yet.</div></div>
+
+  <div class="row">
+    <button id="exportBtn">📋 Export JSON</button>
+    <button id="clearBtn">🗑️ Clear Cache</button>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>

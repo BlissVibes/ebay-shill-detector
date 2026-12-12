@@ -1,0 +1,387 @@
+/* eBay Shill-Bidder & Copy-Paste Fake Review Detector — Shared Engine */
+(function (global) {
+  'use strict';
+
+  const AUTO_FEEDBACK_PATTERNS = [
+    /^order\s+(was\s+)?delivered\s+on\s+time/i,
+    /^item\s+(was\s+)?delivered\s+on\s+time/i,
+    /^automated\s+feedback/i,
+    /^ebay\s+automated\s+feedback/i,
+    /^delivery\s+confirmed\s+on\s+time/i,
+    /^arrived\s+on\s+time[\s.!]*$/i,
+  ];
+
+  function normalizeText(str) {
+    return String(str || '')
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function isAutoFeedback(text, rowEl) {
+    if (rowEl) {
+      const full = (rowEl.innerText || '').toLowerCase();
+      if (full.includes('automated feedback') || full.includes('verified delivery')) {
+        if (AUTO_FEEDBACK_PATTERNS.some((re) => re.test(text.trim()))) return true;
+      }
+      if (rowEl.querySelector('[data-testid*="auto"], .auto-feedback, .fdbk-auto')) {
+        return true;
+      }
+    }
+    return AUTO_FEEDBACK_PATTERNS.some((re) => re.test(String(text || '').trim()));
+  }
+
+  function jaccardSimilarity(a, b) {
+    const sa = new Set(a.split(' ').filter((w) => w.length > 2));
+    const sb = new Set(b.split(' ').filter((w) => w.length > 2));
+    if (!sa.size || !sb.size) return 0;
+    let inter = 0;
+    for (const w of sa) if (sb.has(w)) inter++;
+    return inter / (sa.size + sb.size - inter);
+  }
+
+  function extractSellerFromUrl() {
+    const m = location.pathname.match(/\/fdbk\/feedback_profile\/([^/?#]+)/i);
+    if (m) return decodeURIComponent(m[1]);
+    const u = new URLSearchParams(location.search).get('userid');
+    return u || '';
+  }
+
+  function analyzeBidHistory(doc) {
+    doc = doc || document;
+    const rows = Array.from(
+      doc.querySelectorAll('table tr, [data-testid="bid-history-row"], .ui-bid-history-row')
+    );
+    const bids = [];
+    for (const r of rows) {
+      const txt = (r.innerText || '').replace(/\s+/g, ' ').trim();
+      if (!txt) continue;
+      // Match anonymized bidder like a***b (0) or a***b ( 12 )
+      const bm = txt.match(/([a-z0-9][*]{2,}[a-z0-9])\s*\(\s*(\d+)\s*\)/i);
+      if (!bm) continue;
+      const bidder = bm[1].toLowerCase();
+      const score = parseInt(bm[2], 10);
+      const pm = txt.match(/\$\s*([\d,]+\.\d{2})/);
+      const amount = pm ? parseFloat(pm[1].replace(/,/g, '')) : null;
+      bids.push({ bidder, score, amount, raw: txt });
+    }
+
+    const pageText = (doc.body ? doc.body.innerText : '').toLowerCase();
+    const retractionsMatch = pageText.match(/(\d+)\s+retract/i);
+    const retractions = retractionsMatch ? parseInt(retractionsMatch[1], 10) : 0;
+
+    const reasons = [];
+    let risk = 0;
+
+    const uniqueLow = new Set(bids.filter((b) => b.score <= 5).map((b) => b.bidder));
+    const lowBids = bids.filter((b) => b.score < 10);
+    const lowRatio = bids.length ? lowBids.length / bids.length : 0;
+
+    if (uniqueLow.size >= 2) {
+      risk += 2;
+      reasons.push(`${uniqueLow.size} unique low-feedback bidders (≤5)`);
+    } else if (uniqueLow.size === 1 && lowBids.length >= 3) {
+      risk += 2;
+      reasons.push(`1 low-feedback bidder placed ${lowBids.length} bids`);
+    }
+
+    if (bids.length >= 4 && lowRatio >= 0.4) {
+      risk += 2;
+      reasons.push(`${Math.round(lowRatio * 100)}% of bids (${lowBids.length}/${bids.length}) from <10 feedback accounts`);
+    }
+
+    // Check rapid/repeated incremental bidding by same low-feedback bidder
+    const bidderCounts = {};
+    for (const b of lowBids) bidderCounts[b.bidder] = (bidderCounts[b.bidder] || 0) + 1;
+    for (const [bidder, cnt] of Object.entries(bidderCounts)) {
+      if (cnt >= 3) {
+        risk += 1;
+        reasons.push(`Bidder ${bidder} placed ${cnt} incremental bids`);
+      }
+    }
+
+    if (retractions >= 1) {
+      risk += 1;
+      reasons.push(`${retractions} bid retraction(s) on this listing`);
+    }
+
+    const status = risk >= 3 ? 'flagged' : risk >= 1 ? 'suspicious' : 'clean';
+    return {
+      pageType: 'bid_history',
+      status,
+      risk,
+      totalBids: bids.length,
+      reasons: reasons.length ? reasons : [`${bids.length} bids scanned — no shill patterns triggered`],
+      samples: [],
+      checkedAt: new Date().toISOString(),
+    };
+  }
+
+  function extractFeedbackRows(doc) {
+    doc = doc || document;
+    const selectors = [
+      '.card__comment span',
+      '[data-testid="feedback-cards"] .card__comment',
+      'table.FbOuterAddComm td:nth-child(2)',
+      '.fdbk-container__details__comment span',
+      '.fdbk-container__details__comment',
+    ];
+    let nodes = [];
+    for (const sel of selectors) {
+      const found = Array.from(doc.querySelectorAll(sel));
+      if (found.length >= 2) {
+        nodes = found;
+        break;
+      }
+    }
+    const reviews = [];
+    let autoSkipped = 0;
+    for (const el of nodes) {
+      const text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+      if (!text || text.length < 3) continue;
+      const rowEl = el.closest('tr, li, .card, [data-testid="feedback-card"]');
+      if (isAutoFeedback(text, rowEl)) {
+        autoSkipped++;
+        continue;
+      }
+      reviews.push({ text, norm: normalizeText(text) });
+    }
+    return { reviews, autoSkipped };
+  }
+
+  function scoreReviews(reviews, autoSkipped, seller) {
+    const counts = {};
+    const originals = {};
+    for (const r of reviews) {
+      if (!r.norm) continue;
+      counts[r.norm] = (counts[r.norm] || 0) + 1;
+      if (!originals[r.norm]) originals[r.norm] = r.text;
+    }
+
+    let dupCount = 0;
+    const exactClusters = [];
+    for (const [norm, cnt] of Object.entries(counts)) {
+      if (cnt < 2) continue;
+      const isUltraShort = norm.length <= 12;
+      if (isUltraShort && cnt < 8) continue;
+      dupCount += cnt;
+      if (norm.length >= 20 && cnt >= 3) {
+        exactClusters.push({ text: originals[norm], count: cnt, longExact: true });
+      } else if (cnt >= 3) {
+        exactClusters.push({ text: originals[norm], count: cnt, longExact: false });
+      }
+    }
+    exactClusters.sort((a, b) => b.count - a.count);
+
+    // Near-duplicate check on unique long reviews (>= 20 chars)
+    const longUniques = Object.keys(counts).filter((k) => k.length >= 20).slice(0, 80);
+    let nearDupPairs = 0;
+    for (let i = 0; i < longUniques.length; i++) {
+      for (let j = i + 1; j < longUniques.length; j++) {
+        if (jaccardSimilarity(longUniques[i], longUniques[j]) >= 0.85) {
+          nearDupPairs++;
+        }
+      }
+    }
+
+    const total = reviews.length;
+    const dupRate = total ? dupCount / total : 0;
+    const reasons = [];
+    let risk = 0;
+
+    if (total >= 5 && dupRate >= 0.25) {
+      risk += 3;
+      reasons.push(`${dupCount}/${total} (${Math.round(dupRate * 100)}%) human reviews are exact copy-paste duplicates`);
+    }
+    const longExactHits = exactClusters.filter((c) => c.longExact);
+    if (longExactHits.length) {
+      risk += 3;
+      reasons.push(`${longExactHits.length} long review(s) (≥20 chars) repeated ≥3× verbatim`);
+    }
+    if (nearDupPairs >= 3) {
+      risk += 1;
+      reasons.push(`${nearDupPairs} near-duplicate template review pairs (≥85% similarity)`);
+    }
+    if (autoSkipped > 0) {
+      reasons.push(`Excluded ${autoSkipped} eBay auto-generated delivery review(s)`);
+    }
+
+    const status = risk >= 3 ? 'flagged' : risk >= 1 ? 'suspicious' : 'clean';
+    return {
+      pageType: 'feedback_profile',
+      seller: seller || extractSellerFromUrl(),
+      status,
+      risk,
+      totalReviews: total,
+      autoSkipped,
+      reasons: reasons.length ? reasons : [`${total} human reviews scanned — no copy-paste clusters found`],
+      samples: exactClusters.slice(0, 3).map((c) => `"${c.text.slice(0, 90)}" (${c.count}×)`),
+      checkedAt: new Date().toISOString(),
+    };
+  }
+
+  function analyzeFeedbackProfile(doc) {
+    const { reviews, autoSkipped } = extractFeedbackRows(doc || document);
+    return scoreReviews(reviews, autoSkipped, extractSellerFromUrl());
+  }
+
+  function getItemQuickLinks(doc) {
+    doc = doc || document;
+    const m = location.pathname.match(/\/itm\/(?:[^/]+\/)?(\d{9,15})/);
+    const itemId = m ? m[1] : '';
+    const sellerLink = doc.querySelector('a[href*="/str/"], a[href*="/usr/"], a[href*="feedback_profile"]');
+    let seller = '';
+    if (sellerLink) {
+      const sm = sellerLink.href.match(/(?:\/usr\/|feedback_profile\/)([^/?#]+)/i);
+      if (sm) seller = decodeURIComponent(sm[1]);
+    }
+    return {
+      itemId,
+      seller,
+      bidsUrl: itemId ? `https://www.ebay.com/bfl/viewbids/${itemId}` : '',
+      fdbkUrl: seller ? `https://www.ebay.com/fdbk/feedback_profile/${encodeURIComponent(seller)}` : '',
+    };
+  }
+
+  function renderOverlay(result, opts) {
+    opts = opts || {};
+    const existing = document.getElementById('ebay-shill-detector-overlay');
+    if (existing) existing.remove();
+
+    const colors = {
+      flagged: { border: '#ef4444', badge: '#991b1b', label: '🚩 FLAGGED — High Risk' },
+      suspicious: { border: '#f59e0b', badge: '#92400e', label: '🟡 SUSPICIOUS' },
+      clean: { border: '#10b981', badge: '#065f46', label: '✅ CLEAN' },
+      info: { border: '#38bdf8', badge: '#075985', label: '🔍 eBay Shill Detector' },
+    };
+    const cfg = colors[result.status] || colors.info;
+
+    const box = document.createElement('div');
+    box.id = 'ebay-shill-detector-overlay';
+    box.style.cssText = [
+      'position:fixed', 'top:16px', 'right:16px', 'z-index:2147483647',
+      'width:330px', 'max-width:92vw', 'background:#0f172a', 'color:#f8fafc',
+      `border:2px solid ${cfg.border}`, 'border-radius:12px', 'padding:12px 14px',
+      'font-family:-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif',
+      'font-size:12px', 'line-height:1.45', 'box-shadow:0 12px 32px rgba(0,0,0,0.55)',
+    ].join(';');
+
+    const header = document.createElement('div');
+    header.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;';
+    header.innerHTML = `<span style="background:${cfg.badge};color:#fff;padding:2px 8px;border-radius:6px;font-weight:700;font-size:11px;">${cfg.label}</span>`;
+    const closeBtn = document.createElement('button');
+    closeBtn.textContent = '✕';
+    closeBtn.style.cssText = 'background:transparent;border:none;color:#94a3b8;cursor:pointer;font-size:14px;padding:0 4px;';
+    closeBtn.onclick = () => box.remove();
+    header.appendChild(closeBtn);
+    box.appendChild(header);
+
+    if (result.seller) {
+      const sDiv = document.createElement('div');
+      sDiv.style.cssText = 'color:#94a3b8;font-size:11px;margin-bottom:6px;';
+      sDiv.textContent = `Seller: ${result.seller}`;
+      box.appendChild(sDiv);
+    }
+
+    if (result.reasons && result.reasons.length) {
+      const ul = document.createElement('ul');
+      ul.style.cssText = 'margin:0 0 8px 16px;padding:0;';
+      for (const r of result.reasons) {
+        const li = document.createElement('li');
+        li.textContent = r;
+        ul.appendChild(li);
+      }
+      box.appendChild(ul);
+    }
+
+    if (result.samples && result.samples.length) {
+      const samp = document.createElement('div');
+      samp.style.cssText = 'background:#1e293b;border-radius:6px;padding:6px 8px;margin-bottom:8px;font-size:11px;color:#cbd5e1;';
+      samp.innerHTML = '<div style="font-weight:600;margin-bottom:3px;color:#f8fafc;">Top Repeated Reviews:</div>' +
+        result.samples.map((s) => `<div>• ${s.replace(/</g, '&lt;')}</div>`).join('');
+      box.appendChild(samp);
+    }
+
+    const actions = document.createElement('div');
+    actions.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;';
+
+    if (opts.deepScanFn) {
+      const dsBtn = document.createElement('button');
+      dsBtn.textContent = '🔎 Deep Scan (3 Pages)';
+      dsBtn.style.cssText = 'background:#2563eb;color:#fff;border:none;border-radius:6px;padding:5px 9px;font-size:11px;font-weight:600;cursor:pointer;';
+      dsBtn.onclick = () => { dsBtn.disabled = true; dsBtn.textContent = 'Scanning...'; opts.deepScanFn(); };
+      actions.appendChild(dsBtn);
+    }
+
+    if (result.links) {
+      if (result.links.bidsUrl) {
+        const a = document.createElement('a');
+        a.href = result.links.bidsUrl;
+        a.target = '_blank';
+        a.textContent = '📊 Bid History';
+        a.style.cssText = 'background:#0ea5e9;color:#fff;text-decoration:none;border-radius:6px;padding:5px 9px;font-size:11px;font-weight:600;';
+        actions.appendChild(a);
+      }
+      if (result.links.fdbkUrl) {
+        const a = document.createElement('a');
+        a.href = result.links.fdbkUrl;
+        a.target = '_blank';
+        a.textContent = '💬 Seller Feedback';
+        a.style.cssText = 'background:#10b981;color:#fff;text-decoration:none;border-radius:6px;padding:5px 9px;font-size:11px;font-weight:600;';
+        actions.appendChild(a);
+      }
+    }
+
+    const copyBtn = document.createElement('button');
+    copyBtn.textContent = '📋 Copy Flag JSON';
+    copyBtn.style.cssText = 'background:#334155;color:#f8fafc;border:none;border-radius:6px;padding:5px 9px;font-size:11px;cursor:pointer;';
+    copyBtn.onclick = () => {
+      navigator.clipboard?.writeText(JSON.stringify(result, null, 2));
+      copyBtn.textContent = '✓ Copied';
+      setTimeout(() => (copyBtn.textContent = '📋 Copy Flag JSON'), 1500);
+    };
+    actions.appendChild(copyBtn);
+
+    box.appendChild(actions);
+    document.body.appendChild(box);
+  }
+
+  function runAuto(opts) {
+    const p = location.pathname.toLowerCase();
+    let res;
+    if (p.includes('/bfl/viewbids/')) {
+      res = analyzeBidHistory(document);
+    } else if (p.includes('/fdbk/feedback_profile/')) {
+      res = analyzeFeedbackProfile(document);
+    } else if (p.includes('/itm/')) {
+      const links = getItemQuickLinks(document);
+      res = {
+        pageType: 'item',
+        seller: links.seller,
+        status: 'info',
+        reasons: ['Open Bid History or Seller Feedback to run full shill & copy-paste analysis.'],
+        links,
+        checkedAt: new Date().toISOString(),
+      };
+    } else {
+      res = {
+        pageType: 'other',
+        status: 'info',
+        reasons: ['Open an eBay listing (/itm/), Bid History (/bfl/viewbids/), or Seller Feedback (/fdbk/feedback_profile/) page.'],
+      };
+    }
+    renderOverlay(res, opts);
+    return res;
+  }
+
+  global.EbayShillDetector = {
+    analyzeBidHistory,
+    extractFeedbackRows,
+    scoreReviews,
+    analyzeFeedbackProfile,
+    getItemQuickLinks,
+    renderOverlay,
+    runAuto,
+  };
+})(typeof window !== 'undefined' ? window : globalThis);

@@ -1,0 +1,36 @@
+{
+  "manifest_version": 3,
+  "name": "eBay Shill & Fake-Review Detector",
+  "version": "0.1.0",
+  "description": "Detects eBay auction shill bidders, copy-paste fake seller reviews (excluding eBay auto-feedback), and filters low-rep/flagged sellers in search results.",
+  "permissions": ["storage"],
+  "host_permissions": [
+    "https://www.ebay.com/*",
+    "https://*.ebay.com/*"
+  ],
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "ebay-shill-detector@blissvibes.local",
+      "strict_min_version": "109.0"
+    },
+    "gecko_android": {
+      "strict_min_version": "113.0"
+    }
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "eBay Shill Detector"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://www.ebay.com/*", "https://*.ebay.com/*"],
+      "js": ["detector.js", "content_ebay.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": ["https://*.vercel.app/candidates*", "http://localhost:*/*"],
+      "js": ["content_site.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}
