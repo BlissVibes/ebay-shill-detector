@@ -155,37 +155,47 @@
         autoSkipped++;
         continue;
       }
-      reviews.push({ text, norm: normalizeText(text) });
+      reviews.push({ text, norm: normalizeText(text), el: rowEl || el });
     }
     return { reviews, autoSkipped };
   }
 
   function scoreReviews(reviews, autoSkipped, seller) {
-    const counts = {};
-    const originals = {};
+    const groups = {};
     for (const r of reviews) {
       if (!r.norm) continue;
-      counts[r.norm] = (counts[r.norm] || 0) + 1;
-      if (!originals[r.norm]) originals[r.norm] = r.text;
+      if (!groups[r.norm]) groups[r.norm] = { text: r.text, count: 0, els: [] };
+      groups[r.norm].count++;
+      if (r.el) groups[r.norm].els.push(r.el);
     }
 
     let dupCount = 0;
     const exactClusters = [];
-    for (const [norm, cnt] of Object.entries(counts)) {
-      if (cnt < 2) continue;
+    const dupEls = [];
+    for (const [norm, g] of Object.entries(groups)) {
+      if (g.count < 2) continue;
       const isUltraShort = norm.length <= 12;
-      if (isUltraShort && cnt < 8) continue;
-      dupCount += cnt;
-      if (norm.length >= 20 && cnt >= 3) {
-        exactClusters.push({ text: originals[norm], count: cnt, longExact: true });
-      } else if (cnt >= 3) {
-        exactClusters.push({ text: originals[norm], count: cnt, longExact: false });
-      }
+      if (isUltraShort && g.count < 8) continue;
+      dupCount += g.count;
+      const longExact = norm.length >= 20 && g.count >= 3;
+      exactClusters.push({ text: g.text, count: g.count, longExact, els: g.els });
+      for (const el of g.els) dupEls.push({ el, text: g.text, count: g.count });
     }
     exactClusters.sort((a, b) => b.count - a.count);
 
+    // Highlight all duplicated review rows directly on the page
+    exactClusters.forEach((c, idx) => {
+      c.els.forEach((el) => {
+        if (!el || !el.style) return;
+        el.style.outline = '2px solid #ef4444';
+        el.style.outlineOffset = '2px';
+        el.style.borderRadius = '6px';
+        el.dataset.esdDupGroup = String(idx + 1);
+      });
+    });
+
     // Near-duplicate check on unique long reviews (>= 20 chars)
-    const longUniques = Object.keys(counts).filter((k) => k.length >= 20).slice(0, 80);
+    const longUniques = Object.keys(groups).filter((k) => k.length >= 20).slice(0, 80);
     let nearDupPairs = 0;
     for (let i = 0; i < longUniques.length; i++) {
       for (let j = i + 1; j < longUniques.length; j++) {
@@ -196,13 +206,16 @@
     }
 
     const total = reviews.length;
+    const distinctDups = exactClusters.length;
     const dupRate = total ? dupCount / total : 0;
     const reasons = [];
     let risk = 0;
 
+    if (distinctDups > 0) {
+      reasons.push(`${distinctDups} distinct duplicated message(s) · ${dupCount}/${total} (${Math.round(dupRate * 100)}%) visible human reviews`);
+    }
     if (total >= 5 && dupRate >= 0.25) {
       risk += 3;
-      reasons.push(`${dupCount}/${total} (${Math.round(dupRate * 100)}%) human reviews are exact copy-paste duplicates`);
     }
     const longExactHits = exactClusters.filter((c) => c.longExact);
     if (longExactHits.length) {
@@ -224,9 +237,12 @@
       status,
       risk,
       totalReviews: total,
+      distinctDups,
+      dupCount,
       autoSkipped,
-      reasons: reasons.length ? reasons : [`${total} human reviews scanned — no copy-paste clusters found`],
-      samples: exactClusters.slice(0, 3).map((c) => `"${c.text.slice(0, 90)}" (${c.count}×)`),
+      reasons: reasons.length ? reasons : [`${total} visible human reviews scanned — 0 duplicates found`],
+      samples: exactClusters.map((c) => `"${c.text.slice(0, 90)}" (${c.count}×)`),
+      dupEls,
       checkedAt: new Date().toISOString(),
     };
   }
@@ -307,10 +323,46 @@
 
     if (result.samples && result.samples.length) {
       const samp = document.createElement('div');
-      samp.style.cssText = 'background:#1e293b;border-radius:6px;padding:6px 8px;margin-bottom:8px;font-size:11px;color:#cbd5e1;';
-      samp.innerHTML = '<div style="font-weight:600;margin-bottom:3px;color:#f8fafc;">Top Repeated Reviews:</div>' +
-        result.samples.map((s) => `<div>• ${s.replace(/</g, '&lt;')}</div>`).join('');
+      samp.style.cssText = 'background:#1e293b;border-radius:6px;padding:6px 8px;margin-bottom:8px;font-size:11px;color:#cbd5e1;max-height:140px;overflow-y:auto;';
+      samp.innerHTML = `<div style="font-weight:600;margin-bottom:3px;color:#f8fafc;">Duplicated Messages (${result.samples.length} distinct):</div>` +
+        result.samples.map((s) => `<div style="margin-bottom:2px;">• ${s.replace(/</g, '&lt;')}</div>`).join('');
       box.appendChild(samp);
+    }
+
+    if (result.dupEls && result.dupEls.length) {
+      let curIdx = -1;
+      const nav = document.createElement('div');
+      nav.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:6px;background:#1e293b;border-radius:6px;padding:5px 8px;margin-bottom:8px;';
+      const prevBtn = document.createElement('button');
+      prevBtn.textContent = '◀ Prev Dup';
+      prevBtn.style.cssText = 'background:#334155;color:#f8fafc;border:none;border-radius:5px;padding:3px 7px;font-size:11px;font-weight:600;cursor:pointer;';
+      const counter = document.createElement('span');
+      counter.textContent = `0 / ${result.dupEls.length} dups`;
+      counter.style.cssText = 'font-size:11px;color:#fbbf24;font-weight:700;';
+      const nextBtn = document.createElement('button');
+      nextBtn.textContent = 'Next Dup ▶';
+      nextBtn.style.cssText = 'background:#334155;color:#f8fafc;border:none;border-radius:5px;padding:3px 7px;font-size:11px;font-weight:600;cursor:pointer;';
+
+      const jump = (delta) => {
+        if (curIdx >= 0 && result.dupEls[curIdx]?.el) {
+          result.dupEls[curIdx].el.style.outline = '2px solid #ef4444';
+          result.dupEls[curIdx].el.style.backgroundColor = '';
+        }
+        curIdx = (curIdx + delta + result.dupEls.length) % result.dupEls.length;
+        const target = result.dupEls[curIdx].el;
+        if (target) {
+          target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          target.style.outline = '3px solid #fbbf24';
+          target.style.backgroundColor = 'rgba(251, 191, 36, 0.15)';
+        }
+        counter.textContent = `${curIdx + 1} / ${result.dupEls.length} dups`;
+      };
+      prevBtn.onclick = () => jump(-1);
+      nextBtn.onclick = () => jump(1);
+      nav.appendChild(prevBtn);
+      nav.appendChild(counter);
+      nav.appendChild(nextBtn);
+      box.appendChild(nav);
     }
 
     const actions = document.createElement('div');
