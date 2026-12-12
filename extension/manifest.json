@@ -29,7 +29,7 @@
       "run_at": "document_idle"
     },
     {
-      "matches": ["https://*.vercel.app/candidates*", "http://localhost:*/*"],
+      "matches": ["https://*.vercel.app/candidates*", "http://localhost/*"],
       "js": ["content_site.js"],
       "run_at": "document_idle"
     }
