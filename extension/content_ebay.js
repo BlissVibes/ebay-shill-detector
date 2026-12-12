@@ -122,7 +122,7 @@
 
     if (p.includes('/bfl/viewbids/')) {
       D.runAuto();
-    } else if (p.includes('/fdbk/feedback_profile/')) {
+    } else if (p.includes('/fdbk/feedback_profile/') || ((p.includes('/str/') || p.includes('/usr/')) && location.search.toLowerCase().includes('feedback'))) {
       const res = D.runAuto({ deepScanFn: () => deepScanFeedbackPages(3) });
       if (res && res.seller) saveSellerFlag(res.seller, res);
     } else if (p.includes('/itm/')) {

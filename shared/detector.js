@@ -42,10 +42,20 @@
   }
 
   function extractSellerFromUrl() {
-    const m = location.pathname.match(/\/fdbk\/feedback_profile\/([^/?#]+)/i);
+    const m = location.pathname.match(/\/(?:fdbk\/feedback_profile|str|usr)\/([^/?#]+)/i);
     if (m) return decodeURIComponent(m[1]);
     const u = new URLSearchParams(location.search).get('userid');
     return u || '';
+  }
+
+  function isFeedbackPage() {
+    const p = location.pathname.toLowerCase();
+    const s = location.search.toLowerCase();
+    const h = location.hash.toLowerCase();
+    return (
+      p.includes('/fdbk/feedback_profile/') ||
+      ((p.includes('/str/') || p.includes('/usr/')) && (s.includes('feedback') || h.includes('feedback')))
+    );
   }
 
   function analyzeBidHistory(doc) {
@@ -429,7 +439,7 @@
       res = scanSearchResults(document);
     } else if (p.includes('/bfl/viewbids/')) {
       res = analyzeBidHistory(document);
-    } else if (p.includes('/fdbk/feedback_profile/')) {
+    } else if (isFeedbackPage()) {
       res = analyzeFeedbackProfile(document);
       if (res && res.seller) saveLocalFlag(res.seller, res);
     } else if (p.includes('/itm/')) {
