@@ -40,8 +40,61 @@
     });
   }
 
+  function updateFlaggedVisibility(settings) {
+    const flaggedCards = document.querySelectorAll('[data-esd-flagged="1"]');
+    const isHidden = settings.filterMode === 'hide';
+    for (const card of flaggedCards) {
+      if (isHidden) {
+        card.style.display = 'none';
+      } else {
+        card.style.display = '';
+        if (settings.filterMode === 'dim') {
+          card.style.opacity = '0.45';
+          card.style.border = '1px solid #ef4444';
+          card.style.borderRadius = '8px';
+        } else {
+          card.style.opacity = '';
+          card.style.border = '';
+        }
+      }
+    }
+    renderSearchToggleBar(flaggedCards.length, settings);
+  }
+
+  function renderSearchToggleBar(count, settings) {
+    let bar = document.getElementById('esd-search-toggle-bar');
+    if (!count) {
+      if (bar) bar.remove();
+      return;
+    }
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.id = 'esd-search-toggle-bar';
+      bar.style.cssText = [
+        'position:fixed', 'bottom:16px', 'right:16px', 'z-index:2147483647',
+        'background:#0f172a', 'color:#f8fafc', 'border:2px solid #ef4444',
+        'border-radius:10px', 'padding:8px 12px', 'display:flex', 'align-items:center',
+        'gap:10px', 'font-family:-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif',
+        'font-size:12px', 'box-shadow:0 8px 24px rgba(0,0,0,0.5)',
+      ].join(';');
+      document.body.appendChild(bar);
+    }
+    const isHidden = settings.filterMode === 'hide';
+    bar.innerHTML = `<span style="font-weight:700;color:#fca5a5;">🚨 ${count} Flagged</span>`;
+    const btn = document.createElement('button');
+    btn.textContent = isHidden ? '👁️ Show Flagged' : '🙈 Hide Flagged';
+    btn.style.cssText = `background:${isHidden ? '#10b981' : '#dc2626'};color:#fff;border:none;border-radius:6px;padding:5px 10px;font-size:11px;font-weight:700;cursor:pointer;`;
+    btn.onclick = () => {
+      settings.filterMode = isHidden ? 'dim' : 'hide';
+      api.storage.local.set({ settings });
+      updateFlaggedVisibility(settings);
+    };
+    bar.appendChild(btn);
+  }
+
   function applySearchFilter(sellerFlags, settings) {
     const cards = document.querySelectorAll('li.s-item, li.s-card, [data-viewport]');
+    let foundNew = false;
     for (const card of cards) {
       if (card.dataset.esdChecked) continue;
       card.dataset.esdChecked = '1';
@@ -65,20 +118,18 @@
       }
 
       if (!hitReason) continue;
-
-      if (settings.filterMode === 'hide') {
-        card.style.display = 'none';
-      } else {
-        if (settings.filterMode === 'dim') {
-          card.style.opacity = '0.45';
-          card.style.border = '1px solid #ef4444';
-          card.style.borderRadius = '8px';
-        }
+      foundNew = true;
+      card.dataset.esdFlagged = '1';
+      if (!card.querySelector('.esd-flag-badge')) {
         const badge = document.createElement('div');
+        badge.className = 'esd-flag-badge';
         badge.textContent = hitReason;
         badge.style.cssText = 'background:#991b1b;color:#fff;font-size:11px;font-weight:700;padding:3px 8px;border-radius:6px;margin:4px 0;display:inline-block;';
         card.prepend(badge);
       }
+    }
+    if (foundNew || document.querySelector('[data-esd-flagged="1"]')) {
+      updateFlaggedVisibility(settings);
     }
   }
 
