@@ -347,28 +347,109 @@
     document.body.appendChild(box);
   }
 
+  const LOCAL_FLAGS_KEY = 'esd_seller_flags_v1';
+  function loadLocalFlags() {
+    try { return JSON.parse(localStorage.getItem(LOCAL_FLAGS_KEY) || '{}'); } catch (_) { return {}; }
+  }
+  function saveLocalFlag(seller, res) {
+    if (!seller) return;
+    try {
+      const flags = loadLocalFlags();
+      flags[seller.toLowerCase()] = {
+        seller,
+        status: res.status,
+        reasons: res.reasons || [],
+        checkedAt: res.checkedAt || new Date().toISOString(),
+      };
+      localStorage.setItem(LOCAL_FLAGS_KEY, JSON.stringify(flags));
+    } catch (_) {}
+  }
+
+  function scanSearchResults(doc, extraFlags) {
+    doc = doc || document;
+    const flags = Object.assign({}, loadLocalFlags(), extraFlags || {});
+    const cards = Array.from(doc.querySelectorAll('li.s-item, li.s-card, [data-viewport]'));
+    let flaggedCount = 0;
+    let zeroCount = 0;
+    let classifiedCount = 0;
+
+    for (const card of cards) {
+      if (card.dataset.esdBmChecked) continue;
+      card.dataset.esdBmChecked = '1';
+      const txt = (card.innerText || '').toLowerCase();
+      let reason = '';
+
+      if (txt.includes('classified ad')) {
+        reason = '⚠️ Classified Ad (no Buyer Protection)';
+        classifiedCount++;
+      } else {
+        const sm = txt.match(/([a-z0-9._-]{3,35})\s*\((\d+)\)/i);
+        if (sm) {
+          const sName = sm[1].toLowerCase();
+          const sScore = parseInt(sm[2], 10);
+          if (flags[sName] && flags[sName].status === 'flagged') {
+            reason = `🚩 Known Bad Seller (${sName}): ${(flags[sName].reasons || [])[0] || 'Flagged'}`;
+            flaggedCount++;
+          } else if (sScore === 0) {
+            reason = '⚠️ Zero-Feedback Seller (0)';
+            zeroCount++;
+          }
+        }
+      }
+
+      if (!reason) continue;
+      card.style.opacity = '0.45';
+      card.style.border = '2px solid #ef4444';
+      card.style.borderRadius = '8px';
+      const badge = doc.createElement('div');
+      badge.textContent = reason;
+      badge.style.cssText = 'background:#991b1b;color:#fff;font-size:11px;font-weight:700;padding:3px 8px;border-radius:6px;margin:4px;display:inline-block;';
+      card.prepend(badge);
+    }
+
+    const totalHits = flaggedCount + zeroCount + classifiedCount;
+    const reasons = [];
+    if (flaggedCount) reasons.push(`${flaggedCount} listing(s) from previously flagged bad sellers`);
+    if (zeroCount) reasons.push(`${zeroCount} listing(s) from zero-feedback (0) sellers`);
+    if (classifiedCount) reasons.push(`${classifiedCount} classified ad listing(s)`);
+    if (!reasons.length) reasons.push(`Scanned ${cards.length} search cards — no known bad or 0-feedback sellers found`);
+
+    return {
+      pageType: 'search',
+      status: totalHits > 0 ? 'flagged' : 'clean',
+      reasons,
+      checkedAt: new Date().toISOString(),
+    };
+  }
+
   function runAuto(opts) {
     const p = location.pathname.toLowerCase();
     let res;
-    if (p.includes('/bfl/viewbids/')) {
+    if (p.includes('/sch/')) {
+      res = scanSearchResults(document);
+    } else if (p.includes('/bfl/viewbids/')) {
       res = analyzeBidHistory(document);
     } else if (p.includes('/fdbk/feedback_profile/')) {
       res = analyzeFeedbackProfile(document);
+      if (res && res.seller) saveLocalFlag(res.seller, res);
     } else if (p.includes('/itm/')) {
       const links = getItemQuickLinks(document);
-      res = {
-        pageType: 'item',
-        seller: links.seller,
-        status: 'info',
-        reasons: ['Open Bid History or Seller Feedback to run full shill & copy-paste analysis.'],
-        links,
-        checkedAt: new Date().toISOString(),
-      };
+      const cached = links.seller ? loadLocalFlags()[links.seller.toLowerCase()] : null;
+      res = cached && (cached.status === 'flagged' || cached.status === 'suspicious')
+        ? Object.assign({}, cached, { links })
+        : {
+            pageType: 'item',
+            seller: links.seller,
+            status: 'info',
+            reasons: ['Open Bid History or Seller Feedback to run full shill & copy-paste analysis.'],
+            links,
+            checkedAt: new Date().toISOString(),
+          };
     } else {
       res = {
         pageType: 'other',
         status: 'info',
-        reasons: ['Open an eBay listing (/itm/), Bid History (/bfl/viewbids/), or Seller Feedback (/fdbk/feedback_profile/) page.'],
+        reasons: ['Open an eBay search (/sch/), listing (/itm/), Bid History (/bfl/viewbids/), or Seller Feedback page.'],
       };
     }
     renderOverlay(res, opts);
@@ -381,6 +462,9 @@
     scoreReviews,
     analyzeFeedbackProfile,
     getItemQuickLinks,
+    scanSearchResults,
+    loadLocalFlags,
+    saveLocalFlag,
     renderOverlay,
     runAuto,
   };
