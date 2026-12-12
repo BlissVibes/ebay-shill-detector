@@ -395,6 +395,19 @@
       }
     }
 
+    if (result.seller && (result.status === 'flagged' || result.status === 'suspicious')) {
+      const upBtn = document.createElement('button');
+      upBtn.textContent = '☁️ Upload Flag to DB';
+      upBtn.style.cssText = 'background:#dc2626;color:#fff;border:none;border-radius:6px;padding:5px 9px;font-size:11px;font-weight:600;cursor:pointer;';
+      upBtn.onclick = async () => {
+        upBtn.disabled = true;
+        upBtn.textContent = 'Uploading...';
+        const ok = await uploadSellerFlag(result);
+        upBtn.textContent = ok ? '✓ Uploaded to DB!' : '⚠️ Upload Failed';
+      };
+      actions.appendChild(upBtn);
+    }
+
     const copyBtn = document.createElement('button');
     copyBtn.textContent = '📋 Copy Flag JSON';
     copyBtn.style.cssText = 'background:#334155;color:#f8fafc;border:none;border-radius:6px;padding:5px 9px;font-size:11px;cursor:pointer;';
@@ -407,6 +420,93 @@
 
     box.appendChild(actions);
     document.body.appendChild(box);
+  }
+
+  const FB_API_KEY = 'AIzaSyD4O-ArXWP7N7qg6eEG00zOnsLQl2hiqpU';
+  const FB_PROJECT = 'ebayshilldetector';
+  const FB_BASE = `https://firestore.googleapis.com/v1/projects/${FB_PROJECT}/databases/(default)/documents`;
+  const FB_AUTH_KEY = 'esd_fb_auth_v1';
+  const FB_CACHE_KEY = 'esd_fb_cache_v1';
+
+  async function fbGetAuth() {
+    try {
+      const cached = JSON.parse(localStorage.getItem(FB_AUTH_KEY) || 'null');
+      if (cached && cached.idToken && cached.expiresAt > Date.now() + 60000) return cached;
+    } catch (_) {}
+    try {
+      const r = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=${FB_API_KEY}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ returnSecureToken: true }),
+      });
+      if (!r.ok) return null;
+      const d = await r.json();
+      const auth = { idToken: d.idToken, localId: d.localId, expiresAt: Date.now() + (Number(d.expiresIn || 3600) * 1000) };
+      try { localStorage.setItem(FB_AUTH_KEY, JSON.stringify(auth)); } catch (_) {}
+      return auth;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async function uploadSellerFlag(res) {
+    if (!res || !res.seller) return false;
+    const auth = await fbGetAuth();
+    if (!auth) return false;
+    const sid = encodeURIComponent(res.seller.toLowerCase().replace(/[^a-z0-9._-]/g, '_'));
+    const reasonsArr = (res.reasons || []).slice(0, 10).map((s) => ({ stringValue: String(s) }));
+    const body = {
+      fields: {
+        seller: { stringValue: String(res.seller) },
+        status: { stringValue: String(res.status || 'flagged') },
+        reasons: { arrayValue: { values: reasonsArr } },
+        checkedAt: { stringValue: res.checkedAt || new Date().toISOString() },
+      },
+    };
+    try {
+      const hdrs = { 'Content-Type': 'application/json', Authorization: `Bearer ${auth.idToken}` };
+      const r1 = await fetch(`${FB_BASE}/sellers/${sid}`, { method: 'PATCH', headers: hdrs, body: JSON.stringify(body) });
+      await fetch(`${FB_BASE}/sellers/${sid}/reports/${encodeURIComponent(auth.localId)}`, {
+        method: 'PATCH',
+        headers: hdrs,
+        body: JSON.stringify({ fields: { status: body.fields.status, reasons: body.fields.reasons } }),
+      }).catch(() => {});
+      try { localStorage.removeItem(FB_CACHE_KEY); } catch (_) {}
+      return r1.ok;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  async function fetchCommunityFlags(force) {
+    if (!force) {
+      try {
+        const c = JSON.parse(localStorage.getItem(FB_CACHE_KEY) || 'null');
+        if (c && c.ts && Date.now() - c.ts < 600000 && c.flags) return c.flags;
+      } catch (_) {}
+    }
+    try {
+      const r = await fetch(`${FB_BASE}/sellers?pageSize=200`);
+      if (!r.ok) return {};
+      const data = await r.json();
+      const flags = {};
+      for (const doc of data.documents || []) {
+        const f = doc.fields || {};
+        const seller = f.seller?.stringValue || '';
+        if (!seller) continue;
+        flags[seller.toLowerCase()] = {
+          seller,
+          status: f.status?.stringValue || 'flagged',
+          reasons: (f.reasons?.arrayValue?.values || []).map((v) => v.stringValue).filter(Boolean),
+          checkedAt: f.checkedAt?.stringValue || '',
+          source: 'community',
+        };
+      }
+      try { localStorage.setItem(FB_CACHE_KEY, JSON.stringify({ ts: Date.now(), flags })); } catch (_) {}
+      return flags;
+    } catch (_) {
+      return {};
+    }
   }
 
   const LOCAL_FLAGS_KEY = 'esd_seller_flags_v1';
@@ -450,7 +550,8 @@
           const sName = sm[1].toLowerCase();
           const sScore = parseInt(sm[2], 10);
           if (flags[sName] && flags[sName].status === 'flagged') {
-            reason = `🚩 Known Bad Seller (${sName}): ${(flags[sName].reasons || [])[0] || 'Flagged'}`;
+            const tag = flags[sName].source === 'community' ? '☁️ Community Flagged' : '🚩 Known Bad Seller';
+            reason = `${tag} (${sName}): ${(flags[sName].reasons || [])[0] || 'Flagged'}`;
             flaggedCount++;
           } else if (sScore === 0) {
             reason = '⚠️ Zero-Feedback Seller (0)';
@@ -471,7 +572,7 @@
 
     const totalHits = flaggedCount + zeroCount + classifiedCount;
     const reasons = [];
-    if (flaggedCount) reasons.push(`${flaggedCount} listing(s) from previously flagged bad sellers`);
+    if (flaggedCount) reasons.push(`${flaggedCount} listing(s) from flagged bad sellers (local + community DB)`);
     if (zeroCount) reasons.push(`${zeroCount} listing(s) from zero-feedback (0) sellers`);
     if (classifiedCount) reasons.push(`${classifiedCount} classified ad listing(s)`);
     if (!reasons.length) reasons.push(`Scanned ${cards.length} search cards — no known bad or 0-feedback sellers found`);
@@ -484,11 +585,12 @@
     };
   }
 
-  function runAuto(opts) {
+  async function runAuto(opts) {
     const p = location.pathname.toLowerCase();
     let res;
     if (p.includes('/sch/')) {
-      res = scanSearchResults(document);
+      const commFlags = await fetchCommunityFlags();
+      res = scanSearchResults(document, commFlags);
     } else if (p.includes('/bfl/viewbids/')) {
       res = analyzeBidHistory(document);
     } else if (isFeedbackPage()) {
@@ -496,7 +598,9 @@
       if (res && res.seller) saveLocalFlag(res.seller, res);
     } else if (p.includes('/itm/')) {
       const links = getItemQuickLinks(document);
-      const cached = links.seller ? loadLocalFlags()[links.seller.toLowerCase()] : null;
+      const commFlags = await fetchCommunityFlags();
+      const allFlags = Object.assign({}, commFlags, loadLocalFlags());
+      const cached = links.seller ? allFlags[links.seller.toLowerCase()] : null;
       res = cached && (cached.status === 'flagged' || cached.status === 'suspicious')
         ? Object.assign({}, cached, { links })
         : {
@@ -527,6 +631,8 @@
     scanSearchResults,
     loadLocalFlags,
     saveLocalFlag,
+    fetchCommunityFlags,
+    uploadSellerFlag,
     renderOverlay,
     runAuto,
   };

@@ -109,11 +109,13 @@
 
   async function init() {
     const { sellerFlags, settings } = await getStore();
+    const commFlags = await D.fetchCommunityFlags();
+    const mergedFlags = Object.assign({}, commFlags, sellerFlags);
     const p = location.pathname.toLowerCase();
 
     if (p.includes('/sch/')) {
-      applySearchFilter(sellerFlags, settings);
-      const obs = new MutationObserver(() => applySearchFilter(sellerFlags, settings));
+      applySearchFilter(mergedFlags, settings);
+      const obs = new MutationObserver(() => applySearchFilter(mergedFlags, settings));
       obs.observe(document.body, { childList: true, subtree: true });
       return;
     }
@@ -121,17 +123,17 @@
     if (!settings.autoOverlay) return;
 
     if (p.includes('/bfl/viewbids/')) {
-      D.runAuto();
+      await D.runAuto();
     } else if (p.includes('/fdbk/feedback_profile/') || ((p.includes('/str/') || p.includes('/usr/')) && location.search.toLowerCase().includes('feedback'))) {
-      const res = D.runAuto({ deepScanFn: () => deepScanFeedbackPages(3) });
+      const res = await D.runAuto({ deepScanFn: () => deepScanFeedbackPages(3) });
       if (res && res.seller) saveSellerFlag(res.seller, res);
     } else if (p.includes('/itm/')) {
       const links = D.getItemQuickLinks(document);
-      const cached = links.seller ? sellerFlags[links.seller.toLowerCase()] : null;
+      const cached = links.seller ? mergedFlags[links.seller.toLowerCase()] : null;
       if (cached && (cached.status === 'flagged' || cached.status === 'suspicious')) {
         D.renderOverlay(Object.assign({}, cached, { links }));
       } else {
-        D.runAuto();
+        await D.runAuto();
       }
     }
   }

@@ -1,0 +1,26 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Public read so any extension/bookmarklet user can see flagged sellers on /sch/
+    match /sellers/{sellerId} {
+      allow read: if true;
+      allow create, update: if request.auth != null
+        && request.resource.data.seller is string
+        && request.resource.data.status in ['flagged', 'suspicious', 'clean']
+        && request.resource.data.reasons is list
+        && request.resource.data.reasons.size() <= 10
+        && request.resource.data.checkedAt is string;
+      allow delete: if false;
+
+      // One report per anonymous user per seller (prevents single-user spam)
+      match /reports/{uid} {
+        allow read: if true;
+        allow create, update: if request.auth != null
+          && request.auth.uid == uid
+          && request.resource.data.status in ['flagged', 'suspicious', 'clean']
+          && request.resource.data.reasons is list;
+        allow delete: if false;
+      }
+    }
+  }
+}

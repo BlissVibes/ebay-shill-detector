@@ -6,7 +6,8 @@
   "permissions": ["storage"],
   "host_permissions": [
     "https://www.ebay.com/*",
-    "https://*.ebay.com/*"
+    "https://*.ebay.com/*",
+    "https://*.googleapis.com/*"
   ],
   "browser_specific_settings": {
     "gecko": {
