@@ -16,10 +16,11 @@ Parse each row in the bid history table (`bidder_id`, `feedback_score`, `bid_amo
 
 ### B. Copy-Paste Fake Seller Review Clustering (`ebay.com/fdbk/feedback_profile/<seller>`)
 Parse visible seller reviews (`review_text`, `buyer_id`, `date`, `rating`):
+- **eBay Auto-Feedback Exclusion (Sep 2025+):** Starting September 3, 2025, eBay began automatically posting generic positive feedback for tracked, on-time deliveries when buyers don't leave a review. Exclude any review flagged by eBay's DOM/badge as automated feedback or matching eBay's known auto-generated boilerplate strings so legitimate sellers are never false-flagged.
 - **Normalization:** `text.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim()`.
 - **Exact Duplicate Cluster:** Ignore ultra-short generic strings (`<= 12` chars like `"great"`, `"a+++"`, `"thanks"`) unless repeated `>= 8` times. Flag if:
-  - `>= 25%` of sampled reviews are exact normalized duplicates, **OR**
-  - Any single review `>= 20` characters long appears `>= 3` times verbatim.
+  - `>= 25%` of sampled human reviews are exact normalized duplicates, **OR**
+  - Any single human review `>= 20` characters long appears `>= 3` times verbatim.
 - **Near-Duplicate / Template Detection:** Token Jaccard similarity `>= 0.85` across reviews `>= 20` chars long.
 - **Output:** Risk badge (`✅ Clean`, `🟡 Suspicious`, `🚩 Likely Fake/Shill`) + top repeated review snippets & counts.
 
@@ -46,33 +47,35 @@ Parse visible seller reviews (`review_text`, `buyer_id`, `date`, `rating`):
 
 ---
 
-## 3. Option B — Lightweight Unpacked Chrome Extension (Auto-Scan + Pagination)
+## 3. Option B — Lightweight Unpacked WebExtension (Firefox + Chrome/Brave)
 
-**Best for:** Hands-free scanning, multi-page feedback analysis, and syncing flagged sellers directly back to `candidates.html`.
+**Best for:** Hands-free scanning, search-results filtering, multi-page feedback analysis, and syncing flagged sellers directly back to `candidates.html`.
 
-### Folder Structure (`tools/ebay-shill-extension/`)
+### Folder Structure (`extension/`)
 ```text
-tools/ebay-shill-extension/
-├── manifest.json        # Manifest V3, host_permissions for ebay.com + candidates site
+extension/
+├── manifest.json        # Manifest V3 + browser_specific_settings.gecko (Firefox)
 ├── detector.js          # Shared shill + copy-paste clustering engine
-├── content_ebay.js      # Auto-runs on /itm/, /bfl/viewbids/, /fdbk/feedback_profile/
+├── content_ebay.js      # Auto-runs on /sch/, /itm/, /bfl/viewbids/, /fdbk/feedback_profile/
 ├── content_site.js      # Reads/writes seller flags into candidates.html localStorage
-└── popup.html / popup.js # Shows flagged sellers list, export/clear controls
+└── popup.html / popup.js # Toggle dim/hide rules, view flagged sellers, export/clear
 ```
 
 ### Capabilities
-1. **Auto-Scan on Visit:** Automatically injects a compact verdict pill next to the seller name on `/itm/`, `/bfl/viewbids/`, and `/fdbk/feedback_profile/` without clicking anything.
-2. **Multi-Page Feedback Walk (User-Paced):**
+1. **Search-Results Fraud Filter (`/sch/`):** Like ZeroBlock/SusFlag, optionally dims or hides search cards from **zero/low-feedback sellers**, **classified ads**, or **previously flagged sellers** (configurable in popup: `Badge Only` / `Dim` / `Hide`).
+2. **Auto-Scan on Visit:** Automatically injects a compact verdict pill next to the seller name on `/itm/`, `/bfl/viewbids/`, and `/fdbk/feedback_profile/` without clicking anything.
+3. **Multi-Page Feedback Walk (User-Paced):**
    - Adds a **"Deep Scan (3 Pages)"** button on `feedback_profile` pages.
-   - Clicks the native **"Received as a seller"** tab and paginates through 2–3 pages (~75–100 reviews) with human-like delays (`1.5–3s`) inside the real tab, aggregating all reviews before computing duplicate clusters.
-3. **Persistent Flag Store (`chrome.storage.local`):**
+   - Clicks the native **"Received as a seller"** tab and paginates through 2–3 pages (~75–100 reviews) with human-like delays (`1.5–3s`) inside the real tab, excluding eBay's auto-generated positive feedback before computing duplicate clusters.
+4. **Persistent Flag Store (`chrome.storage.local` / `browser.storage.local`):**
    - Caches `{ seller, status, reasons, checked_at }` locally (7-day TTL).
-   - When you revisit `candidates.html` (or any eBay listing by that seller), `content_site.js` / `content_ebay.js` automatically displays a `🚩 Flagged Seller` badge with hover details.
-4. **Optional Oracle VM Sync (Future):**
+   - When you revisit `candidates.html` or browse eBay search/listings by that seller, `content_site.js` / `content_ebay.js` automatically displays a `🚩 Flagged Seller` badge (or dims/hides the listing).
+5. **Optional Oracle VM Sync (Future):**
    - Optional "Push Flags to Dashboard" button that POSTs `seller_flags.json` to `serve_candidates.py` (admin-gated) so Discord alerts also warn on flagged sellers.
 
 ### Install Flow
-- `chrome://extensions` → Enable **Developer mode** → **Load unpacked** → select `tools/ebay-shill-extension/`.
+- **Firefox:** `about:debugging#/runtime/this-firefox` → **Load Temporary Add-on** → select `extension/manifest.json` (or self-distribute signed `.xpi` via Mozilla AMO for permanent install).
+- **Chrome / Brave:** `chrome://extensions` → Enable **Developer mode** → **Load unpacked** → select `extension/`.
 
 ---
 
