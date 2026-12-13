@@ -137,29 +137,44 @@
     }
   }
 
-  async function deepScanFeedbackPages(maxPages) {
+  async function deepFetchSellerFeedback(seller, maxPages) {
+    maxPages = maxPages || 7;
+    const parser = new DOMParser();
     const allReviews = [];
     let totalAuto = 0;
+    let pagesFetched = 0;
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
     for (let page = 1; page <= maxPages; page++) {
-      const { reviews, autoSkipped } = D.extractFeedbackRows(document);
+      const url = `https://www.ebay.com/fdbk/feedback_profile/${encodeURIComponent(seller)}?filter=feedback_page%3ARECEIVED_AS_SELLER&sort=RELEVANCEV2&items=200&page_id=${page}`;
+      const r = await fetch(url, { credentials: 'include' });
+      if (!r.ok) break;
+      const html = await r.text();
+      const doc = parser.parseFromString(html, 'text/html');
+      const { reviews, autoSkipped } = D.extractFeedbackRows(doc);
+      pagesFetched++;
+      if (!reviews.length && !autoSkipped) break;
       allReviews.push(...reviews);
       totalAuto += autoSkipped;
-
-      if (page < maxPages) {
-        const nextBtn = document.querySelector('a.pagination__next, button.pagination__next, a[aria-label*="Next"]');
-        if (!nextBtn || nextBtn.getAttribute('aria-disabled') === 'true') break;
-        nextBtn.click();
-        await sleep(1800 + Math.floor(Math.random() * 900));
-      }
+      // Stop early if this page wasn't full (no more pages)
+      if ((reviews.length + autoSkipped) < 150) break;
+      if (page < maxPages) await sleep(900 + Math.floor(Math.random() * 500));
     }
 
-    const seller = (location.pathname.match(/\/fdbk\/feedback_profile\/([^/?#]+)/i) || [])[1] || '';
-    const res = D.scoreReviews(allReviews, totalAuto, decodeURIComponent(seller));
-    res.reasons.unshift(`Deep-scanned ${allReviews.length} human reviews across up to ${maxPages} pages`);
-    saveSellerFlag(res.seller, res);
+    const res = D.scoreReviews(allReviews, totalAuto, seller);
+    res.pagesFetched = pagesFetched;
+    res.reasons.unshift(`Deep-scanned ${allReviews.length} human reviews across ${pagesFetched} page(s) (200/page)`);
+    return res;
+  }
+
+  async function deepScanFeedbackPages(maxPages) {
+    const seller = ((location.pathname.match(/\/(?:fdbk\/feedback_profile|str|usr)\/([^/?#]+)/i) || [])[1]) || '';
+    const decoded = decodeURIComponent(seller);
+    const res = await deepFetchSellerFeedback(decoded, maxPages || 7);
+    await saveSellerFlag(res.seller, res);
+    D.saveLocalFlag(res.seller, res);
     D.renderOverlay(res);
+    return res;
   }
 
   function isChineseExclusiveListing() {
@@ -174,30 +189,26 @@
     return false;
   }
 
-  async function digItemSellerAndBids(links) {
+  async function digItemSellerAndBids(links, maxPages) {
+    maxPages = maxPages || 3;
     const parser = new DOMParser();
     const combinedReasons = [];
     let combinedSamples = [];
     let worstRisk = 0;
 
-    // 1. Fetch Seller Feedback profile same-origin
+    // 1. Fetch Seller Feedback profile same-origin at 200/page
     if (links.seller) {
       try {
-        const fUrl = `https://www.ebay.com/fdbk/feedback_profile/${encodeURIComponent(links.seller)}?filter=feedback_page%3ARECEIVED_AS_SELLER&sort=RELEVANCEV2`;
-        const r = await fetch(fUrl, { credentials: 'include' });
-        if (r.ok) {
-          const doc = parser.parseFromString(await r.text(), 'text/html');
-          const fres = D.analyzeFeedbackProfile(doc, links.seller);
-          worstRisk = Math.max(worstRisk, fres.risk || 0);
-          combinedReasons.push(...(fres.reasons || []).map((x) => `[Feedback] ${x}`));
-          combinedSamples = fres.samples || [];
-        }
+        const fres = await deepFetchSellerFeedback(links.seller, maxPages);
+        worstRisk = Math.max(worstRisk, fres.risk || 0);
+        combinedReasons.push(...(fres.reasons || []).map((x) => `[Feedback] ${x}`));
+        combinedSamples = fres.samples || [];
       } catch (e) {
         combinedReasons.push(`[Feedback] Could not fetch: ${e.message}`);
       }
     }
 
-    // 2. Fetch Bid History same-origin if auction/bids link exists
+    // 2. Fetch Bid History same-origin if auction
     const pageTxt = (document.body ? document.body.innerText : '').toLowerCase();
     const isAuction = /\b\d+\s+bids?\b|place bid/i.test(pageTxt);
     if (links.bidsUrl && isAuction) {
@@ -229,7 +240,7 @@
       await saveSellerFlag(links.seller, result);
       D.saveLocalFlag(links.seller, result);
     }
-    D.renderOverlay(result);
+    D.renderOverlay(result, { deepScanFn: () => digItemSellerAndBids(links, 7) });
     return result;
   }
 
@@ -256,7 +267,7 @@
     if (p.includes('/bfl/viewbids/')) {
       await D.runAuto();
     } else if (p.includes('/fdbk/feedback_profile/') || ((p.includes('/str/') || p.includes('/usr/')) && location.search.toLowerCase().includes('feedback'))) {
-      const res = await D.runAuto({ deepScanFn: () => deepScanFeedbackPages(3) });
+      const res = await D.runAuto({ deepScanFn: () => deepScanFeedbackPages(7) });
       if (res && res.seller) await saveSellerFlag(res.seller, res);
     } else if (p.includes('/itm/')) {
       const links = D.getItemQuickLinks(document);
@@ -266,23 +277,23 @@
           pageType: 'item',
           seller: links.seller,
           status: 'info',
-          reasons: ['🇨🇳 Chinese Exclusive detected — auto-checking seller feedback & bids...'],
+          reasons: ['🇨🇳 Chinese Exclusive detected — auto-checking seller feedback (200/pg) & bids...'],
           links,
         });
-        await digItemSellerAndBids(links);
+        await digItemSellerAndBids(links, 3);
       } else if (cached && (cached.status === 'flagged' || cached.status === 'suspicious') && !forceManual) {
-        D.renderOverlay(Object.assign({}, cached, { links }), { digFn: () => digItemSellerAndBids(links) });
+        D.renderOverlay(Object.assign({}, cached, { links }), { digFn: () => digItemSellerAndBids(links, 7) });
       } else if (forceManual) {
-        await digItemSellerAndBids(links);
+        await digItemSellerAndBids(links, 7);
       } else {
         D.renderOverlay({
           pageType: 'item',
           seller: links.seller,
           status: 'info',
-          reasons: ['Click "Check Seller & Bids" to dig into seller feedback & auction bids without leaving this page.'],
+          reasons: ['Click "Check Seller & Bids" to dig into seller feedback (200/pg × 7) & auction bids right here.'],
           links,
           checkedAt: new Date().toISOString(),
-        }, { digFn: () => digItemSellerAndBids(links) });
+        }, { digFn: () => digItemSellerAndBids(links, 7) });
       }
     } else if (forceManual) {
       await D.runAuto();
@@ -313,14 +324,40 @@
       init(true).then(() => sendResponse({ ok: true })).catch((e) => sendResponse({ ok: false, error: e.message }));
       return true;
     }
+    if (msg.type === 'ESD_DEEP_AUDIT_SELLER') {
+      deepFetchSellerFeedback(msg.seller, msg.maxPages || 7)
+        .then((res) => sendResponse({ ok: true, result: { seller: res.seller, status: res.status, risk: res.risk, totalReviews: res.totalReviews, distinctDups: res.distinctDups, dupCount: res.dupCount, pagesFetched: res.pagesFetched, reasons: res.reasons, samples: res.samples, checkedAt: res.checkedAt } }))
+        .catch((e) => sendResponse({ ok: false, error: e.message }));
+      return true;
+    }
+    if (msg.type === 'ESD_AUDIT_BIDS') {
+      fetch(`https://www.ebay.com/bfl/viewbids/${encodeURIComponent(msg.itemId)}`, { credentials: 'include' })
+        .then((r) => (r.ok ? r.text() : Promise.reject(new Error(`HTTP ${r.status}`))))
+        .then((html) => {
+          const doc = new DOMParser().parseFromString(html, 'text/html');
+          const res = D.analyzeBidHistory(doc);
+          sendResponse({ ok: true, result: res });
+        })
+        .catch((e) => sendResponse({ ok: false, error: e.message }));
+      return true;
+    }
     if (msg.type !== 'ESD_SCAN_SEARCH') return;
     const cards = Array.from(document.querySelectorAll('li.s-item, li.s-card, [data-viewport]'));
     const sellers = [];
+    const auctions = [];
     const seen = new Set();
+    const seenAuc = new Set();
     for (const card of cards) {
       const txt = (card.innerText || '').replace(/\s+/g, ' ');
       const isClassified = txt.toLowerCase().includes('classified ad');
       const info = extractCardSeller(card);
+      const link = card.querySelector('a[href*="/itm/"]');
+      const im = link && link.href ? link.href.match(/\/itm\/(?:[^/]+\/)?(\d{9,15})/) : null;
+      const itemId = im ? im[1] : '';
+      if (itemId && /\b[1-9]\d*\s+bids?\b/i.test(txt) && !seenAuc.has(itemId)) {
+        seenAuc.add(itemId);
+        auctions.push({ itemId, seller: info ? info.seller : '' });
+      }
       if (!info) continue;
       const key = info.seller.toLowerCase();
       if (seen.has(key)) continue;
@@ -332,7 +369,7 @@
         isClassified,
       });
     }
-    sendResponse({ ok: true, cards: cards.length, sellers });
+    sendResponse({ ok: true, cards: cards.length, sellers, auctions });
     return true;
   });
 

@@ -256,17 +256,23 @@
     doc = doc || document;
     const m = location.pathname.match(/\/itm\/(?:[^/]+\/)?(\d{9,15})/);
     const itemId = m ? m[1] : '';
-    const sellerLink = doc.querySelector('a[href*="/str/"], a[href*="/usr/"], a[href*="feedback_profile"]');
     let seller = '';
-    if (sellerLink) {
-      const sm = sellerLink.href.match(/(?:\/usr\/|feedback_profile\/)([^/?#]+)/i);
-      if (sm) seller = decodeURIComponent(sm[1]);
+    const fdbkLink = doc.querySelector('a[href*="feedback_profile/"]');
+    const usrLink = doc.querySelector('a[href*="/usr/"]');
+    const strLink = doc.querySelector('a[href*="/str/"]');
+    for (const el of [fdbkLink, usrLink, strLink]) {
+      if (!el || !el.href) continue;
+      const sm = el.href.match(/(?:feedback_profile\/|\/usr\/|\/str\/)([^/?#]+)/i);
+      if (sm && sm[1]) {
+        seller = decodeURIComponent(sm[1]);
+        break;
+      }
     }
     return {
       itemId,
       seller,
       bidsUrl: itemId ? `https://www.ebay.com/bfl/viewbids/${itemId}` : '',
-      fdbkUrl: seller ? `https://www.ebay.com/fdbk/feedback_profile/${encodeURIComponent(seller)}` : '',
+      fdbkUrl: seller ? `https://www.ebay.com/fdbk/feedback_profile/${encodeURIComponent(seller)}?filter=feedback_page%3ARECEIVED_AS_SELLER&sort=RELEVANCEV2&items=200` : '',
     };
   }
 
@@ -378,9 +384,9 @@
 
     if (opts.deepScanFn) {
       const dsBtn = document.createElement('button');
-      dsBtn.textContent = '🔎 Deep Scan (3 Pages)';
+      dsBtn.textContent = '🔎 Deep Scan (7×200)';
       dsBtn.style.cssText = 'background:#2563eb;color:#fff;border:none;border-radius:6px;padding:5px 9px;font-size:11px;font-weight:600;cursor:pointer;';
-      dsBtn.onclick = () => { dsBtn.disabled = true; dsBtn.textContent = 'Scanning...'; opts.deepScanFn(); };
+      dsBtn.onclick = () => { dsBtn.disabled = true; dsBtn.textContent = 'Deep Scanning...'; opts.deepScanFn(); };
       actions.appendChild(dsBtn);
     }
 
@@ -410,8 +416,14 @@
       upBtn.onclick = async () => {
         upBtn.disabled = true;
         upBtn.textContent = 'Uploading...';
-        const ok = await uploadSellerFlag(result);
-        upBtn.textContent = ok ? '✓ Uploaded to DB!' : '⚠️ Upload Failed';
+        const resUp = await uploadSellerFlag(result);
+        if (resUp === true || (resUp && resUp.ok)) {
+          upBtn.textContent = '✓ Uploaded to DB!';
+        } else {
+          upBtn.disabled = false;
+          upBtn.textContent = '⚠️ Upload Failed';
+          upBtn.title = (resUp && resUp.error) ? resUp.error : 'Check console';
+        }
       };
       actions.appendChild(upBtn);
     }
@@ -436,6 +448,24 @@
   const FB_AUTH_KEY = 'esd_fb_auth_v1';
   const FB_CACHE_KEY = 'esd_fb_cache_v1';
 
+  function sendBgMessage(msg) {
+    const extApi = typeof browser !== 'undefined' ? browser : (typeof chrome !== 'undefined' ? chrome : null);
+    if (!extApi || !extApi.runtime || !extApi.runtime.sendMessage) return Promise.resolve(null);
+    if (typeof browser !== 'undefined') {
+      return extApi.runtime.sendMessage(msg).catch(() => null);
+    }
+    return new Promise((resolve) => {
+      try {
+        extApi.runtime.sendMessage(msg, (resp) => {
+          if (extApi.runtime.lastError) resolve(null);
+          else resolve(resp || null);
+        });
+      } catch (_) {
+        resolve(null);
+      }
+    });
+  }
+
   async function fbGetAuth() {
     try {
       const cached = JSON.parse(localStorage.getItem(FB_AUTH_KEY) || 'null');
@@ -459,6 +489,21 @@
 
   async function uploadSellerFlag(res) {
     if (!res || !res.seller) return false;
+    // Prefer extension background script (exempt from eBay page CSP)
+    const bgResp = await sendBgMessage({
+      type: 'ESD_FB_UPLOAD',
+      payload: {
+        seller: res.seller,
+        status: res.status || 'flagged',
+        reasons: (res.reasons || []).slice(0, 10),
+        checkedAt: res.checkedAt || new Date().toISOString(),
+      },
+    });
+    if (bgResp) {
+      if (!bgResp.ok) console.error('[eBay Shill Detector] BG upload error:', bgResp.error);
+      try { localStorage.removeItem(FB_CACHE_KEY); } catch (_) {}
+      return bgResp.ok ? true : bgResp;
+    }
     const auth = await fbGetAuth();
     if (!auth) return false;
     const sid = encodeURIComponent(res.seller.toLowerCase().replace(/[^a-z0-9._-]/g, '_'));
@@ -481,12 +526,15 @@
       }).catch(() => {});
       try { localStorage.removeItem(FB_CACHE_KEY); } catch (_) {}
       return r1.ok;
-    } catch (_) {
+    } catch (e) {
+      console.error('[eBay Shill Detector] Direct upload error:', e);
       return false;
     }
   }
 
   async function fetchCommunityFlags(force) {
+    const bgResp = await sendBgMessage({ type: 'ESD_FB_FETCH', force: !!force });
+    if (bgResp && bgResp.ok && bgResp.flags) return bgResp.flags;
     if (!force) {
       try {
         const c = JSON.parse(localStorage.getItem(FB_CACHE_KEY) || 'null');
