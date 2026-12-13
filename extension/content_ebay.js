@@ -113,9 +113,9 @@
 
       const info = extractCardSeller(card);
       if (info) {
-        const sName = info.seller.toLowerCase();
-        if (sellerFlags[sName] && sellerFlags[sName].status === 'flagged') {
-          hitReason = `🚩 Flagged Seller (${info.seller}): ${(sellerFlags[sName].reasons || [])[0] || 'Fake/Shill risk'}`;
+        const hitFlag = D.lookupSellerFlag(sellerFlags, info.seller);
+        if (hitFlag && hitFlag.status === 'flagged') {
+          hitReason = `🚩 Flagged Seller (${info.seller}): ${(hitFlag.reasons || [])[0] || 'Fake/Shill risk'}`;
         } else if (settings.flagZeroFeedback && info.score === 0) {
           hitReason = `⚠️ Zero-Feedback Seller (${info.seller}: 0)`;
         }
@@ -238,7 +238,7 @@
         // Extract anonymized bidder IDs for cross-auction overlap
         const rows = Array.from(doc.querySelectorAll('table tr, [data-testid="bid-history-row"], .ui-bid-history-row'));
         for (const row of rows) {
-          const txt = (row.innerText || '').replace(/\s+/g, ' ');
+          const txt = (row.textContent || row.innerText || '').replace(/\s+/g, ' ');
           const bm = txt.match(/([a-z0-9][*]{2,}[a-z0-9])\s*\(\s*(\d+)\s*\)/i);
           if (!bm) continue;
           const bid = bm[1].toLowerCase();
@@ -355,7 +355,7 @@
       if (res && res.seller) await saveSellerFlag(res.seller, res);
     } else if (p.includes('/itm/')) {
       const links = D.getItemQuickLinks(document);
-      const cached = links.seller ? mergedFlags[links.seller.toLowerCase()] : null;
+      const cached = D.lookupSellerFlag(mergedFlags, links.seller);
       const verifiedInDb = isFreshVerification(cached);
 
       if (forceManual) {

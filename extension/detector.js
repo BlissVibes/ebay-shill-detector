@@ -65,7 +65,7 @@
     );
     const bids = [];
     for (const r of rows) {
-      const txt = (r.innerText || '').replace(/\s+/g, ' ').trim();
+      const txt = (r.textContent || r.innerText || '').replace(/\s+/g, ' ').trim();
       if (!txt) continue;
       // Match anonymized bidder like a***b (0) or a***b ( 12 )
       const bm = txt.match(/([a-z0-9][*]{2,}[a-z0-9])\s*\(\s*(\d+)\s*\)/i);
@@ -77,7 +77,7 @@
       bids.push({ bidder, score, amount, raw: txt });
     }
 
-    const pageText = (doc.body ? doc.body.innerText : '').toLowerCase();
+    const pageText = (doc.body ? (doc.body.textContent || doc.body.innerText || '') : '').toLowerCase();
     const retractionsMatch = pageText.match(/(\d+)\s+retract/i);
     const retractions = retractionsMatch ? parseInt(retractionsMatch[1], 10) : 0;
 
@@ -166,14 +166,14 @@
     const reviews = [];
     let autoSkipped = 0;
     for (const el of nodes) {
-      const text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+      const text = (el.textContent || el.innerText || '').replace(/\s+/g, ' ').trim();
       if (!text || text.length < 3) continue;
       const rowEl = el.closest('tr, li, .card, [data-testid="feedback-card"]');
       if (isAutoFeedback(text, rowEl)) {
         autoSkipped++;
         continue;
       }
-      const rowTxt = rowEl ? (rowEl.innerText || '').replace(/\s+/g, ' ') : '';
+      const rowTxt = rowEl ? (rowEl.textContent || rowEl.innerText || '').replace(/\s+/g, ' ') : '';
       const am = rowTxt.match(/([a-z0-9][*]{2,}[a-z0-9])\s*\(\s*(\d+)\s*\)/i);
       const author = am ? am[1].toLowerCase() : '';
       const authorScore = am ? parseInt(am[2], 10) : null;
@@ -313,15 +313,39 @@
     const m = location.pathname.match(/\/itm\/(?:[^/]+\/)?(\d{9,15})/);
     const itemId = m ? m[1] : '';
     let seller = '';
+    // Priority 1: feedback_profile/ or _ssn= or /usr/ or userid= (always the real eBay username, not store slug)
     const fdbkLink = doc.querySelector('a[href*="feedback_profile/"]');
+    const ssnLink = doc.querySelector('a[href*="_ssn="]');
     const usrLink = doc.querySelector('a[href*="/usr/"]');
-    const strLink = doc.querySelector('a[href*="/str/"]');
-    for (const el of [fdbkLink, usrLink, strLink]) {
-      if (!el || !el.href) continue;
-      const sm = el.href.match(/(?:feedback_profile\/|\/usr\/|\/str\/)([^/?#]+)/i);
-      if (sm && sm[1]) {
-        seller = decodeURIComponent(sm[1]);
-        break;
+    const uidLink = doc.querySelector('a[href*="userid="]');
+    if (fdbkLink && fdbkLink.href) {
+      const sm = fdbkLink.href.match(/feedback_profile\/([^/?#]+)/i);
+      if (sm) seller = decodeURIComponent(sm[1]);
+    }
+    if (!seller && ssnLink && ssnLink.href) {
+      const sm = ssnLink.href.match(/[?&]_ssn=([^&#]+)/i);
+      if (sm) seller = decodeURIComponent(sm[1]);
+    }
+    if (!seller && usrLink && usrLink.href) {
+      const sm = usrLink.href.match(/\/usr\/([^/?#]+)/i);
+      if (sm) seller = decodeURIComponent(sm[1]);
+    }
+    if (!seller && uidLink && uidLink.href) {
+      const sm = uidLink.href.match(/[?&]userid=([^&#]+)/i);
+      if (sm) seller = decodeURIComponent(sm[1]);
+    }
+    // Priority 2: inline JSON sellerUsername in page HTML
+    if (!seller && doc.documentElement) {
+      const html = doc.documentElement.innerHTML || '';
+      const jm = html.match(/"(?:sellerUsername|sellerUserName|sellerId)"\s*:\s*"([a-z0-9._-]{3,40})"/i);
+      if (jm) seller = jm[1];
+    }
+    // Priority 3: fallback to /str/ store slug
+    if (!seller) {
+      const strLink = doc.querySelector('a[href*="/str/"]');
+      if (strLink && strLink.href) {
+        const sm = strLink.href.match(/\/str\/([^/?#]+)/i);
+        if (sm) seller = decodeURIComponent(sm[1]);
       }
     }
     return {
@@ -330,6 +354,22 @@
       bidsUrl: itemId ? `https://www.ebay.com/bfl/viewbids/${itemId}` : '',
       fdbkUrl: seller ? `https://www.ebay.com/fdbk/feedback_profile/${encodeURIComponent(seller)}?filter=feedback_page%3ARECEIVED_AS_SELLER&sort=RELEVANCEV2&items=200` : '',
     };
+  }
+
+  function normSellerKey(s) {
+    return String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  }
+
+  function lookupSellerFlag(flagsMap, seller) {
+    if (!flagsMap || !seller) return null;
+    const exact = flagsMap[seller.toLowerCase()];
+    if (exact) return exact;
+    const norm = normSellerKey(seller);
+    if (!norm) return null;
+    for (const [k, v] of Object.entries(flagsMap)) {
+      if (normSellerKey(k) === norm || normSellerKey(v && v.seller) === norm) return v;
+    }
+    return null;
   }
 
   function renderOverlay(result, opts) {
@@ -764,6 +804,7 @@
     scoreReviews,
     analyzeFeedbackProfile,
     getItemQuickLinks,
+    lookupSellerFlag,
     scanSearchResults,
     loadLocalFlags,
     saveLocalFlag,
