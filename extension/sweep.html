@@ -4,19 +4,22 @@
   <meta charset="UTF-8" />
   <title>Admin Sweep — Chinese Exclusives (0 API Calls)</title>
   <style>
-    body { max-width: 760px; margin: 28px auto; padding: 0 16px; background: #0f172a; color: #f8fafc; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; font-size: 13px; }
+    body { max-width: 780px; margin: 28px auto; padding: 0 16px; background: #0f172a; color: #f8fafc; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; font-size: 13px; }
     .card { background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 16px; margin-bottom: 16px; }
     h1 { font-size: 18px; margin: 0 0 6px; color: #34d399; }
     .muted { color: #94a3b8; font-size: 12px; }
-    .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 12px; }
-    button { background: #10b981; color: #052e16; border: none; border-radius: 8px; padding: 8px 16px; font-weight: 700; cursor: pointer; font-size: 12px; }
+    .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; }
+    button { background: #10b981; color: #052e16; border: none; border-radius: 8px; padding: 8px 14px; font-weight: 700; cursor: pointer; font-size: 12px; }
     button.stop { background: #ef4444; color: #fff; }
+    button.sec { background: #334155; color: #f8fafc; font-weight: 600; }
     button:disabled { opacity: 0.5; cursor: not-allowed; }
     .bar-wrap { width: 100%; height: 10px; background: #0f172a; border-radius: 999px; overflow: hidden; margin-top: 12px; }
     .bar { height: 100%; width: 0%; background: #10b981; transition: width 0.3s; }
-    .log { background: #0f172a; border-radius: 8px; padding: 10px; max-height: 320px; overflow-y: auto; font-family: ui-monospace, SFMono-Regular, monospace; font-size: 11px; line-height: 1.5; }
+    .log { background: #0f172a; border-radius: 8px; padding: 10px; max-height: 360px; overflow-y: auto; font-family: ui-monospace, SFMono-Regular, monospace; font-size: 11px; line-height: 1.5; white-space: pre-wrap; }
     .hit { color: #fca5a5; }
+    .err { color: #f87171; font-weight: 700; }
     .ok { color: #6ee7b7; }
+    .info { color: #93c5fd; }
   </style>
 </head>
 <body>
@@ -26,13 +29,15 @@
     <div class="row">
       <button id="startBtn">▶ Start 40-Product Sweep</button>
       <button id="stopBtn" class="stop" disabled>⏹ Stop</button>
+      <button id="copyLogBtn" class="sec">📋 Copy Log</button>
+      <button id="dlLogBtn" class="sec">💾 Download Log</button>
       <span id="statusText" class="muted">Ready</span>
     </div>
     <div class="bar-wrap"><div id="bar" class="bar"></div></div>
   </div>
   <div class="card">
-    <div style="font-weight:700;margin-bottom:8px;">Live Sweep Log</div>
-    <div id="log" class="log">Waiting to start...</div>
+    <div style="font-weight:700;margin-bottom:8px;">Live Sweep Log (persisted locally)</div>
+    <div id="log" class="log">Loading previous log...</div>
   </div>
   <script src="detector.js"></script>
   <script src="sweep.js"></script>
