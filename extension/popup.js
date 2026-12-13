@@ -1,6 +1,9 @@
 (function () {
   'use strict';
   const api = typeof browser !== 'undefined' ? browser : chrome;
+  const ver = (api.runtime && api.runtime.getManifest) ? api.runtime.getManifest().version : '';
+  const verEl = document.getElementById('verBadge');
+  if (verEl && ver) verEl.textContent = `v${ver}`;
   const defaults = { filterMode: 'dim', flagZeroFeedback: true, flagClassifieds: true, autoOverlay: true };
 
   function render() {

@@ -230,5 +230,7 @@
     return true;
   });
 
+  const extVer = (api.runtime && api.runtime.getManifest) ? api.runtime.getManifest().version : '?';
+  console.info(`[eBay Shill Detector v${extVer}] active on ${location.pathname}`);
   init();
 })();

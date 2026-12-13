@@ -15,6 +15,10 @@
   const stopBtn = document.getElementById('stopBtn');
   const copyLogBtn = document.getElementById('copyLogBtn');
   const dlLogBtn = document.getElementById('dlLogBtn');
+  const sweepVerEl = document.getElementById('sweepVer');
+  if (sweepVerEl && api.runtime && api.runtime.getManifest) {
+    sweepVerEl.textContent = `v${api.runtime.getManifest().version}`;
+  }
 
   function storageGet(keys) {
     if (isPromiseApi) return api.storage.local.get(keys);
@@ -117,7 +121,8 @@
       let totalFlagged = 0;
       let totalErrors = 0;
 
-      addLog(`Loaded ${watchlist.length} Simplified Chinese exclusives (run ${recent.length}/2 in 24h). Starting...`, 'ok');
+      const ver = (api.runtime && api.runtime.getManifest) ? api.runtime.getManifest().version : '?';
+      addLog(`Extension v${ver} · Loaded ${watchlist.length} Simplified Chinese exclusives (run ${recent.length}/2 in 24h). Starting...`, 'ok');
 
       for (let i = 0; i < watchlist.length; i++) {
         if (!running) break;
