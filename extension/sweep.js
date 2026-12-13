@@ -116,23 +116,32 @@
       recent.push(Date.now());
       await storageSet({ sweepRuns: recent });
 
+      const dbFlags = await D.fetchCommunityFlags(true).catch(() => ({}));
+      const isFreshDb = (entry) => {
+        if (!entry || !entry.checkedAt) return false;
+        const ts = Date.parse(entry.checkedAt);
+        return !isNaN(ts) && (Date.now() - ts) < 7 * 24 * 3600 * 1000;
+      };
+
       const auditedSellers = new Set();
       const auditedAuctions = new Set();
       const uploaded = new Set();
       let totalSellers = 0;
+      let totalSkippedDb = 0;
       let totalAuctions = 0;
       let totalFlagged = 0;
+      let totalClean = 0;
       let totalErrors = 0;
 
       const ver = (api.runtime && api.runtime.getManifest) ? api.runtime.getManifest().version : '?';
-      addLog(`Extension v${ver} · Loaded ${watchlist.length} Chinese exclusives (run ${recent.length}/2 in 24h). Deep-auditing seller profiles (7×200) & auction bids...`, 'ok');
+      addLog(`Extension v${ver} · Loaded ${watchlist.length} Chinese exclusives (${Object.keys(dbFlags).length} sellers already in Firebase DB). Auditing only new/unverified sellers (7×200 feedback + cross-auction bids)...`, 'ok');
 
       for (let i = 0; i < watchlist.length; i++) {
         if (!running) break;
         const item = watchlist[i];
         const pct = Math.round(((i + 1) / watchlist.length) * 100);
         barEl.style.width = `${pct}%`;
-        statusEl.textContent = `${i + 1}/${watchlist.length} · ${item.name} · ${totalFlagged} flagged · ${totalErrors} errs`;
+        statusEl.textContent = `${i + 1}/${watchlist.length} · ${item.name} · ${totalFlagged} bad / ${totalClean} clean / ${totalSkippedDb} cached`;
         addLog(`[${i + 1}/${watchlist.length}] Searching: ${item.name} (${item.category})`, 'info');
 
         try {
@@ -166,12 +175,17 @@
 
           if (resp && resp.ok) {
             let hits = 0;
-            // 1. Audit each unique seller's feedback profile (200/page x up to 7 pages)
+            // 1. Audit each NEW/UNVERIFIED seller (7x200 feedback + cross-auction shill overlap)
             for (const s of resp.sellers || []) {
               if (!running) break;
               const key = s.seller.toLowerCase();
               if (auditedSellers.has(key)) continue;
               auditedSellers.add(key);
+
+              if (isFreshDb(dbFlags[key])) {
+                totalSkippedDb++;
+                continue;
+              }
               totalSellers++;
 
               const reasons = [];
@@ -188,18 +202,16 @@
                 reasons.push(`Classified ad listing ${item.name}`);
               }
 
-              // Deep-audit seller feedback profile (200/page x 7 pages) if they have feedback
+              // Deep-audit seller feedback profile (7x200) + cross-auction shill overlap
               if (s.score > 0) {
                 try {
-                  const audit = await sendTabMsg(workerTabId, { type: 'ESD_DEEP_AUDIT_SELLER', seller: s.seller, maxPages: 7 }, 45000);
+                  const audit = await sendTabMsg(workerTabId, { type: 'ESD_DEEP_AUDIT_SELLER', seller: s.seller, maxPages: 7 }, 60000);
                   if (audit && audit.ok && audit.result) {
                     const ar = audit.result;
-                    if (ar.status === 'flagged' || ar.status === 'suspicious') {
-                      if (ar.status === 'flagged') status = 'flagged';
-                      else if (status === 'clean') status = 'suspicious';
-                      reasons.push(...(ar.reasons || []));
-                    }
-                    addLog(`  ↳ Seller ${s.seller} (${s.score}): ${ar.totalReviews} reviews / ${ar.pagesFetched}pg · ${ar.distinctDups || 0} distinct dups [${ar.status.toUpperCase()}]`, ar.status === 'flagged' ? 'hit' : 'info');
+                    if (ar.status === 'flagged') status = 'flagged';
+                    else if (ar.status === 'suspicious' && status === 'clean') status = 'suspicious';
+                    reasons.push(...(ar.reasons || []));
+                    addLog(`  ↳ ${s.seller} (${s.score}): ${ar.totalReviews} rev/${ar.pagesFetched}pg · ${ar.distinctDups || 0} dups · ${ar.auctionsChecked || 0} auc [${status.toUpperCase()}]`, status === 'flagged' ? 'hit' : 'info');
                   }
                 } catch (audErr) {
                   totalErrors++;
@@ -208,63 +220,34 @@
                 await sleep(1200);
               }
 
-              if ((status === 'flagged' || status === 'suspicious') && !uploaded.has(key)) {
+              // Upload BOTH clean and flagged/suspicious verdicts so seller is recorded in DB
+              if (!uploaded.has(key)) {
                 uploaded.add(key);
-                hits++;
-                totalFlagged++;
+                if (status === 'flagged' || status === 'suspicious') { hits++; totalFlagged++; }
+                else totalClean++;
                 try {
                   const ok = await withTimeout(
                     D.uploadSellerFlag({
                       seller: s.seller,
                       status,
-                      reasons,
+                      reasons: reasons.length ? reasons : [`Verified clean (${s.score} feedback)`],
                       checkedAt: new Date().toISOString(),
                     }),
                     12000,
                     'uploadSellerFlag'
                   );
                   const okBool = ok === true || (ok && ok.ok);
-                  addLog(`🚩 ${s.seller} [${status.toUpperCase()}] — ${reasons[0]} [${okBool ? 'Uploaded to Firebase' : 'Upload failed: ' + (ok && ok.error || '')}]`, okBool ? 'hit' : 'err');
+                  if (status !== 'clean' || !okBool) {
+                    addLog(`${status === 'clean' ? '✅' : '🚩'} ${s.seller} [${status.toUpperCase()}] [${okBool ? 'Saved to Firebase' : 'Save failed: ' + (ok && ok.error || '')}]`, okBool ? (status === 'clean' ? 'ok' : 'hit') : 'err');
+                  }
                 } catch (upErr) {
                   totalErrors++;
-                  addLog(`ERROR uploading ${s.seller}: ${upErr.message}`, 'err');
+                  addLog(`ERROR saving ${s.seller}: ${upErr.message}`, 'err');
                 }
               }
             }
 
-            // 2. Audit auction bid histories found on this search page
-            for (const auc of (resp.auctions || []).slice(0, 10)) {
-              if (!running) break;
-              if (auditedAuctions.has(auc.itemId)) continue;
-              auditedAuctions.add(auc.itemId);
-              totalAuctions++;
-              try {
-                const ba = await sendTabMsg(workerTabId, { type: 'ESD_AUDIT_BIDS', itemId: auc.itemId }, 15000);
-                if (ba && ba.ok && ba.result) {
-                  const br = ba.result;
-                  if (br.status === 'flagged' || br.status === 'suspicious') {
-                    hits++;
-                    addLog(`  ↳ 🚨 Auction ${auc.itemId} (${auc.seller || 'unknown'}): ${br.reasons[0]}`, 'hit');
-                    if (auc.seller && !uploaded.has(auc.seller.toLowerCase())) {
-                      uploaded.add(auc.seller.toLowerCase());
-                      totalFlagged++;
-                      await D.uploadSellerFlag({
-                        seller: auc.seller,
-                        status: br.status,
-                        reasons: [`Shill-bid risk on item ${auc.itemId}: ${br.reasons[0]}`],
-                        checkedAt: new Date().toISOString(),
-                      });
-                    }
-                  }
-                }
-              } catch (bidErr) {
-                totalErrors++;
-                addLog(`  ↳ ERROR auditing bids ${auc.itemId}: ${bidErr.message}`, 'err');
-              }
-              await sleep(1000);
-            }
-
-            addLog(`[${i + 1}/${watchlist.length}] OK ${item.name}: ${resp.cards} cards, ${(resp.sellers || []).length} sellers, ${(resp.auctions || []).length} auctions, ${hits} flagged`, hits ? 'hit' : 'ok');
+            addLog(`[${i + 1}/${watchlist.length}] OK ${item.name}: ${resp.cards} cards, ${(resp.sellers || []).length} sellers, ${hits} flagged (${totalSkippedDb} skipped in DB)`, hits ? 'hit' : 'ok');
           }
         } catch (itemErr) {
           totalErrors++;
@@ -281,9 +264,9 @@
         workerTabId = null;
       }
       statusEl.textContent = running
-        ? `Done! ${totalSellers} sellers + ${totalAuctions} auctions audited · ${totalFlagged} flagged · ${totalErrors} errs.`
+        ? `Done! ${totalSellers} new sellers audited (${totalFlagged} bad, ${totalClean} clean), ${totalSkippedDb} skipped in DB, ${totalErrors} errs.`
         : 'Stopped.';
-      addLog(`SWEEP FINISHED — ${totalSellers} sellers + ${totalAuctions} auctions audited, ${totalFlagged} flagged, ${totalErrors} errors.`, 'ok');
+      addLog(`SWEEP FINISHED — ${totalSellers} new sellers audited (${totalFlagged} flagged/suspicious, ${totalClean} clean), ${totalSkippedDb} skipped (already in DB), ${totalErrors} errors.`, 'ok');
     } catch (fatalErr) {
       addLog(`FATAL SWEEP ERROR: ${fatalErr.message || fatalErr}`, 'err');
       statusEl.textContent = `Error: ${fatalErr.message || fatalErr}`;

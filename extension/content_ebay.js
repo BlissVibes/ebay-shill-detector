@@ -189,14 +189,93 @@
     return false;
   }
 
-  async function digItemSellerAndBids(links, maxPages) {
-    maxPages = maxPages || 3;
+  async function auditSellerCrossAuctions(seller, currentItemId) {
     const parser = new DOMParser();
+    const itemIds = [];
+    if (currentItemId) itemIds.push(currentItemId);
+
+    // Fetch seller's active auctions to detect cross-auction shill-bidder overlap
+    if (seller) {
+      try {
+        const sUrl = `https://www.ebay.com/sch/i.html?_ssn=${encodeURIComponent(seller)}&LH_Auction=1&_sop=1`;
+        const r = await fetch(sUrl, { credentials: 'include' });
+        if (r.ok) {
+          const doc = parser.parseFromString(await r.text(), 'text/html');
+          const links = Array.from(doc.querySelectorAll('a[href*="/itm/"]'));
+          for (const a of links) {
+            const m = (a.href || '').match(/\/itm\/(?:[^/]+\/)?(\d{9,15})/);
+            if (m && !itemIds.includes(m[1])) {
+              itemIds.push(m[1]);
+              if (itemIds.length >= 5) break;
+            }
+          }
+        }
+      } catch (_) {}
+    }
+
+    const bidderToItems = {};
+    const bidderScores = {};
+    const reasons = [];
+    let worstRisk = 0;
+    let auctionsChecked = 0;
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+    for (const iid of itemIds.slice(0, 5)) {
+      try {
+        const r = await fetch(`https://www.ebay.com/bfl/viewbids/${encodeURIComponent(iid)}`, { credentials: 'include' });
+        if (!r.ok) continue;
+        const html = await r.text();
+        const doc = parser.parseFromString(html, 'text/html');
+        const bres = D.analyzeBidHistory(doc);
+        if (bres.totalBids > 0) auctionsChecked++;
+        worstRisk = Math.max(worstRisk, bres.risk || 0);
+        if (bres.risk > 0 && bres.reasons && bres.reasons.length) {
+          reasons.push(`[Bids #${iid}] ${bres.reasons[0]}`);
+        }
+        // Extract anonymized bidder IDs for cross-auction overlap
+        const rows = Array.from(doc.querySelectorAll('table tr, [data-testid="bid-history-row"], .ui-bid-history-row'));
+        for (const row of rows) {
+          const txt = (row.innerText || '').replace(/\s+/g, ' ');
+          const bm = txt.match(/([a-z0-9][*]{2,}[a-z0-9])\s*\(\s*(\d+)\s*\)/i);
+          if (!bm) continue;
+          const bid = bm[1].toLowerCase();
+          const sc = parseInt(bm[2], 10);
+          if (!bidderToItems[bid]) bidderToItems[bid] = new Set();
+          bidderToItems[bid].add(iid);
+          bidderScores[bid] = sc;
+        }
+      } catch (_) {}
+      await sleep(700);
+    }
+
+    // Flag bidders appearing across >= 2 different auctions by this same seller
+    const repeatBidders = Object.entries(bidderToItems).filter(([, set]) => set.size >= 2);
+    const lowRepeat = repeatBidders.filter(([bid]) => (bidderScores[bid] || 0) <= 15);
+    if (lowRepeat.length >= 1) {
+      worstRisk += 3;
+      const summary = lowRepeat.slice(0, 3).map(([b, s]) => `${b}(${bidderScores[b]}) on ${s.size} auctions`).join(', ');
+      reasons.push(`[Cross-Auction Shill] Low-feedback bidder(s) active across multiple auctions: ${summary}`);
+    } else if (repeatBidders.length >= 2) {
+      worstRisk += 2;
+      reasons.push(`[Cross-Auction] ${repeatBidders.length} same bidder(s) active across multiple auctions of ${seller}`);
+    }
+
+    return { auctionsChecked, risk: worstRisk, reasons };
+  }
+
+  function isFreshVerification(entry) {
+    if (!entry || !entry.checkedAt) return false;
+    const ts = Date.parse(entry.checkedAt);
+    return !isNaN(ts) && (Date.now() - ts) < 7 * 24 * 3600 * 1000;
+  }
+
+  async function digItemSellerAndBids(links, maxPages, autoUpload) {
+    maxPages = maxPages || 7;
     const combinedReasons = [];
     let combinedSamples = [];
     let worstRisk = 0;
 
-    // 1. Fetch Seller Feedback profile same-origin at 200/page
+    // 1. Deep Seller Feedback profile (200/page x up to 7 pages = 1,400 reviews)
     if (links.seller) {
       try {
         const fres = await deepFetchSellerFeedback(links.seller, maxPages);
@@ -208,21 +287,17 @@
       }
     }
 
-    // 2. Fetch Bid History same-origin if auction
-    const pageTxt = (document.body ? document.body.innerText : '').toLowerCase();
-    const isAuction = /\b\d+\s+bids?\b|place bid/i.test(pageTxt);
-    if (links.bidsUrl && isAuction) {
-      try {
-        const r = await fetch(links.bidsUrl, { credentials: 'include' });
-        if (r.ok) {
-          const doc = parser.parseFromString(await r.text(), 'text/html');
-          const bres = D.analyzeBidHistory(doc);
-          worstRisk = Math.max(worstRisk, bres.risk || 0);
-          combinedReasons.push(...(bres.reasons || []).map((x) => `[Bids] ${x}`));
-        }
-      } catch (e) {
-        combinedReasons.push(`[Bids] Could not fetch: ${e.message}`);
+    // 2. Deep Cross-Auction Bid-History Shill Check (current item + up to 4 other active auctions by seller)
+    try {
+      const cres = await auditSellerCrossAuctions(links.seller, links.itemId);
+      worstRisk = Math.max(worstRisk, cres.risk || 0);
+      if (cres.reasons.length) {
+        combinedReasons.push(...cres.reasons);
+      } else if (cres.auctionsChecked > 0) {
+        combinedReasons.push(`[Bids] Checked ${cres.auctionsChecked} seller auction(s) — no shill overlap detected`);
       }
+    } catch (e) {
+      combinedReasons.push(`[Bids] Could not audit: ${e.message}`);
     }
 
     const status = worstRisk >= 3 ? 'flagged' : worstRisk >= 1 ? 'suspicious' : 'clean';
@@ -239,8 +314,11 @@
     if (links.seller) {
       await saveSellerFlag(links.seller, result);
       D.saveLocalFlag(links.seller, result);
+      if (autoUpload !== false) {
+        await D.uploadSellerFlag(result).catch(() => {});
+      }
     }
-    D.renderOverlay(result, { deepScanFn: () => digItemSellerAndBids(links, 7) });
+    D.renderOverlay(result, { digFn: () => digItemSellerAndBids(links, 7, true) });
     return result;
   }
 
@@ -272,28 +350,37 @@
     } else if (p.includes('/itm/')) {
       const links = D.getItemQuickLinks(document);
       const cached = links.seller ? mergedFlags[links.seller.toLowerCase()] : null;
-      if (isChineseExclusiveListing() && !forceManual) {
+      const verifiedInDb = isFreshVerification(cached);
+
+      if (forceManual) {
         D.renderOverlay({
           pageType: 'item',
           seller: links.seller,
           status: 'info',
-          reasons: ['🇨🇳 Chinese Exclusive detected — auto-checking seller feedback (200/pg) & bids...'],
+          reasons: ['🔎 Running deep feedback (7×200) + cross-auction shill research...'],
           links,
         });
-        await digItemSellerAndBids(links, 3);
-      } else if (cached && (cached.status === 'flagged' || cached.status === 'suspicious') && !forceManual) {
-        D.renderOverlay(Object.assign({}, cached, { links }), { digFn: () => digItemSellerAndBids(links, 7) });
-      } else if (forceManual) {
-        await digItemSellerAndBids(links, 7);
+        await digItemSellerAndBids(links, 7, true);
+      } else if (!verifiedInDb && isChineseExclusiveListing()) {
+        D.renderOverlay({
+          pageType: 'item',
+          seller: links.seller,
+          status: 'info',
+          reasons: ['🇨🇳 New unverified Chinese Exclusive seller — running deep feedback (7×200) + cross-auction bid audit...'],
+          links,
+        });
+        await digItemSellerAndBids(links, 7, true);
+      } else if (verifiedInDb) {
+        D.renderOverlay(Object.assign({}, cached, { links }), { digFn: () => digItemSellerAndBids(links, 7, true) });
       } else {
         D.renderOverlay({
           pageType: 'item',
           seller: links.seller,
           status: 'info',
-          reasons: ['Click "Check Seller & Bids" to dig into seller feedback (200/pg × 7) & auction bids right here.'],
+          reasons: ['Seller not yet in DB. Click "Check Seller & Bids" for deep feedback (7×200) + cross-auction bid research.'],
           links,
           checkedAt: new Date().toISOString(),
-        }, { digFn: () => digItemSellerAndBids(links, 7) });
+        }, { digFn: () => digItemSellerAndBids(links, 7, true) });
       }
     } else if (forceManual) {
       await D.runAuto();
@@ -325,9 +412,32 @@
       return true;
     }
     if (msg.type === 'ESD_DEEP_AUDIT_SELLER') {
-      deepFetchSellerFeedback(msg.seller, msg.maxPages || 7)
-        .then((res) => sendResponse({ ok: true, result: { seller: res.seller, status: res.status, risk: res.risk, totalReviews: res.totalReviews, distinctDups: res.distinctDups, dupCount: res.dupCount, pagesFetched: res.pagesFetched, reasons: res.reasons, samples: res.samples, checkedAt: res.checkedAt } }))
-        .catch((e) => sendResponse({ ok: false, error: e.message }));
+      (async () => {
+        const fres = await deepFetchSellerFeedback(msg.seller, msg.maxPages || 7);
+        const cres = await auditSellerCrossAuctions(msg.seller, null);
+        const risk = Math.max(fres.risk || 0, cres.risk || 0);
+        const status = risk >= 3 ? 'flagged' : risk >= 1 ? 'suspicious' : 'clean';
+        const reasons = [...(fres.reasons || []), ...(cres.reasons || [])];
+        if (!cres.reasons.length && cres.auctionsChecked > 0) {
+          reasons.push(`Checked ${cres.auctionsChecked} seller auction(s) — no shill overlap`);
+        }
+        sendResponse({
+          ok: true,
+          result: {
+            seller: fres.seller || msg.seller,
+            status,
+            risk,
+            totalReviews: fres.totalReviews,
+            distinctDups: fres.distinctDups,
+            dupCount: fres.dupCount,
+            pagesFetched: fres.pagesFetched,
+            auctionsChecked: cres.auctionsChecked,
+            reasons,
+            samples: fres.samples,
+            checkedAt: new Date().toISOString(),
+          },
+        });
+      })().catch((e) => sendResponse({ ok: false, error: e.message }));
       return true;
     }
     if (msg.type === 'ESD_AUDIT_BIDS') {
