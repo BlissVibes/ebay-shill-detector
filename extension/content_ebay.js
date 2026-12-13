@@ -3,6 +3,7 @@
   'use strict';
 
   const api = typeof browser !== 'undefined' ? browser : chrome;
+  const isPromiseApi = typeof browser !== 'undefined';
   const D = window.EbayShillDetector;
   if (!D) return;
 
@@ -13,31 +14,36 @@
     autoOverlay: true,
   };
 
-  function getStore() {
-    return new Promise((resolve) => {
-      api.storage.local.get(['sellerFlags', 'settings'], (res) => {
-        resolve({
-          sellerFlags: (res && res.sellerFlags) || {},
-          settings: Object.assign({}, DEFAULT_SETTINGS, (res && res.settings) || {}),
-        });
-      });
-    });
+  function storageGet(keys) {
+    if (isPromiseApi) return api.storage.local.get(keys);
+    return new Promise((resolve) => api.storage.local.get(keys, resolve));
+  }
+  function storageSet(obj) {
+    if (isPromiseApi) return api.storage.local.set(obj);
+    return new Promise((resolve) => api.storage.local.set(obj, resolve));
   }
 
-  function saveSellerFlag(seller, result) {
+  async function getStore() {
+    const res = await storageGet(['sellerFlags', 'settings']);
+    return {
+      sellerFlags: (res && res.sellerFlags) || {},
+      settings: Object.assign({}, DEFAULT_SETTINGS, (res && res.settings) || {}),
+    };
+  }
+
+  async function saveSellerFlag(seller, result) {
     if (!seller) return;
     const key = seller.toLowerCase();
-    api.storage.local.get(['sellerFlags'], (res) => {
-      const flags = (res && res.sellerFlags) || {};
-      flags[key] = {
-        seller,
-        status: result.status,
-        reasons: result.reasons || [],
-        samples: result.samples || [],
-        checkedAt: result.checkedAt || new Date().toISOString(),
-      };
-      api.storage.local.set({ sellerFlags: flags });
-    });
+    const res = await storageGet(['sellerFlags']);
+    const flags = (res && res.sellerFlags) || {};
+    flags[key] = {
+      seller,
+      status: result.status,
+      reasons: result.reasons || [],
+      samples: result.samples || [],
+      checkedAt: result.checkedAt || new Date().toISOString(),
+    };
+    await storageSet({ sellerFlags: flags });
   }
 
   function updateFlaggedVisibility(settings) {
@@ -156,7 +162,78 @@
     D.renderOverlay(res);
   }
 
-  async function init() {
+  function isChineseExclusiveListing() {
+    const title = ((document.querySelector('h1') || {}).innerText || document.title || '').toLowerCase();
+    if (!title) return false;
+    if (/\bcbb[1-7]c\b|gem\s*pack|collect\s*151|\b151c\b|captain\s*pikachu|003\/sv-p|081\/s-p|17[0-3]\/151/.test(title)) {
+      return true;
+    }
+    if (title.includes('chinese') && /exclusive|anniversary|gift\s*box|30th|csv\d/.test(title)) {
+      return true;
+    }
+    return false;
+  }
+
+  async function digItemSellerAndBids(links) {
+    const parser = new DOMParser();
+    const combinedReasons = [];
+    let combinedSamples = [];
+    let worstRisk = 0;
+
+    // 1. Fetch Seller Feedback profile same-origin
+    if (links.seller) {
+      try {
+        const fUrl = `https://www.ebay.com/fdbk/feedback_profile/${encodeURIComponent(links.seller)}?filter=feedback_page%3ARECEIVED_AS_SELLER&sort=RELEVANCEV2`;
+        const r = await fetch(fUrl, { credentials: 'include' });
+        if (r.ok) {
+          const doc = parser.parseFromString(await r.text(), 'text/html');
+          const fres = D.analyzeFeedbackProfile(doc, links.seller);
+          worstRisk = Math.max(worstRisk, fres.risk || 0);
+          combinedReasons.push(...(fres.reasons || []).map((x) => `[Feedback] ${x}`));
+          combinedSamples = fres.samples || [];
+        }
+      } catch (e) {
+        combinedReasons.push(`[Feedback] Could not fetch: ${e.message}`);
+      }
+    }
+
+    // 2. Fetch Bid History same-origin if auction/bids link exists
+    const pageTxt = (document.body ? document.body.innerText : '').toLowerCase();
+    const isAuction = /\b\d+\s+bids?\b|place bid/i.test(pageTxt);
+    if (links.bidsUrl && isAuction) {
+      try {
+        const r = await fetch(links.bidsUrl, { credentials: 'include' });
+        if (r.ok) {
+          const doc = parser.parseFromString(await r.text(), 'text/html');
+          const bres = D.analyzeBidHistory(doc);
+          worstRisk = Math.max(worstRisk, bres.risk || 0);
+          combinedReasons.push(...(bres.reasons || []).map((x) => `[Bids] ${x}`));
+        }
+      } catch (e) {
+        combinedReasons.push(`[Bids] Could not fetch: ${e.message}`);
+      }
+    }
+
+    const status = worstRisk >= 3 ? 'flagged' : worstRisk >= 1 ? 'suspicious' : 'clean';
+    const result = {
+      pageType: 'item_dig',
+      seller: links.seller,
+      status,
+      risk: worstRisk,
+      reasons: combinedReasons.length ? combinedReasons : ['No seller feedback or bid anomalies detected'],
+      samples: combinedSamples,
+      links,
+      checkedAt: new Date().toISOString(),
+    };
+    if (links.seller) {
+      await saveSellerFlag(links.seller, result);
+      D.saveLocalFlag(links.seller, result);
+    }
+    D.renderOverlay(result);
+    return result;
+  }
+
+  async function init(forceManual) {
     const { sellerFlags, settings } = await getStore();
     const commFlags = await D.fetchCommunityFlags();
     const mergedFlags = Object.assign({}, commFlags, sellerFlags);
@@ -164,26 +241,51 @@
 
     if (p.includes('/sch/')) {
       applySearchFilter(mergedFlags, settings);
-      const obs = new MutationObserver(() => applySearchFilter(mergedFlags, settings));
-      obs.observe(document.body, { childList: true, subtree: true });
+      if (forceManual) {
+        const res = D.scanSearchResults(document, mergedFlags);
+        D.renderOverlay(res);
+      } else {
+        const obs = new MutationObserver(() => applySearchFilter(mergedFlags, settings));
+        obs.observe(document.body, { childList: true, subtree: true });
+      }
       return;
     }
 
-    if (!settings.autoOverlay) return;
+    if (!settings.autoOverlay && !forceManual) return;
 
     if (p.includes('/bfl/viewbids/')) {
       await D.runAuto();
     } else if (p.includes('/fdbk/feedback_profile/') || ((p.includes('/str/') || p.includes('/usr/')) && location.search.toLowerCase().includes('feedback'))) {
       const res = await D.runAuto({ deepScanFn: () => deepScanFeedbackPages(3) });
-      if (res && res.seller) saveSellerFlag(res.seller, res);
+      if (res && res.seller) await saveSellerFlag(res.seller, res);
     } else if (p.includes('/itm/')) {
       const links = D.getItemQuickLinks(document);
       const cached = links.seller ? mergedFlags[links.seller.toLowerCase()] : null;
-      if (cached && (cached.status === 'flagged' || cached.status === 'suspicious')) {
-        D.renderOverlay(Object.assign({}, cached, { links }));
+      if (isChineseExclusiveListing() && !forceManual) {
+        D.renderOverlay({
+          pageType: 'item',
+          seller: links.seller,
+          status: 'info',
+          reasons: ['🇨🇳 Chinese Exclusive detected — auto-checking seller feedback & bids...'],
+          links,
+        });
+        await digItemSellerAndBids(links);
+      } else if (cached && (cached.status === 'flagged' || cached.status === 'suspicious') && !forceManual) {
+        D.renderOverlay(Object.assign({}, cached, { links }), { digFn: () => digItemSellerAndBids(links) });
+      } else if (forceManual) {
+        await digItemSellerAndBids(links);
       } else {
-        await D.runAuto();
+        D.renderOverlay({
+          pageType: 'item',
+          seller: links.seller,
+          status: 'info',
+          reasons: ['Click "Check Seller & Bids" to dig into seller feedback & auction bids without leaving this page.'],
+          links,
+          checkedAt: new Date().toISOString(),
+        }, { digFn: () => digItemSellerAndBids(links) });
       }
+    } else if (forceManual) {
+      await D.runAuto();
     }
   }
 
@@ -193,7 +295,6 @@
     const infoEl = card.querySelector('.s-item__seller-info-text, .s-card__seller-info, [class*="seller-info"]');
     const pool = infoEl ? (infoEl.innerText || '') : (card.innerText || '');
     const cleaned = pool.replace(/\s+/g, ' ');
-    // Prefer full pattern: username (123) 99.5%
     let m = cleaned.match(/\b([a-z0-9][a-z0-9._-]{2,34})\s*\(\s*([\d,]+)\s*\)\s*([\d.]+)%/i);
     if (!m && infoEl) {
       m = cleaned.match(/\b([a-z0-9][a-z0-9._-]{2,34})\s*\(\s*([\d,]+)\s*\)/i);
@@ -207,7 +308,12 @@
   }
 
   api.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-    if (!msg || msg.type !== 'ESD_SCAN_SEARCH') return;
+    if (!msg) return;
+    if (msg.type === 'ESD_RUN_MANUAL_SCAN') {
+      init(true).then(() => sendResponse({ ok: true })).catch((e) => sendResponse({ ok: false, error: e.message }));
+      return true;
+    }
+    if (msg.type !== 'ESD_SCAN_SEARCH') return;
     const cards = Array.from(document.querySelectorAll('li.s-item, li.s-card, [data-viewport]'));
     const sellers = [];
     const seen = new Set();
@@ -232,5 +338,5 @@
 
   const extVer = (api.runtime && api.runtime.getManifest) ? api.runtime.getManifest().version : '?';
   console.info(`[eBay Shill Detector v${extVer}] active on ${location.pathname}`);
-  init();
+  init(false);
 })();

@@ -247,9 +247,9 @@
     };
   }
 
-  function analyzeFeedbackProfile(doc) {
+  function analyzeFeedbackProfile(doc, sellerOverride) {
     const { reviews, autoSkipped } = extractFeedbackRows(doc || document);
-    return scoreReviews(reviews, autoSkipped, extractSellerFromUrl());
+    return scoreReviews(reviews, autoSkipped, sellerOverride || extractSellerFromUrl());
   }
 
   function getItemQuickLinks(doc) {
@@ -367,6 +367,14 @@
 
     const actions = document.createElement('div');
     actions.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;';
+
+    if (opts.digFn) {
+      const digBtn = document.createElement('button');
+      digBtn.textContent = '🔎 Check Seller & Bids';
+      digBtn.style.cssText = 'background:#7c3aed;color:#fff;border:none;border-radius:6px;padding:5px 9px;font-size:11px;font-weight:700;cursor:pointer;';
+      digBtn.onclick = () => { digBtn.disabled = true; digBtn.textContent = 'Checking...'; opts.digFn(); };
+      actions.appendChild(digBtn);
+    }
 
     if (opts.deepScanFn) {
       const dsBtn = document.createElement('button');
