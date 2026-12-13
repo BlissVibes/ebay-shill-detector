@@ -189,7 +189,7 @@
     return false;
   }
 
-  async function auditSellerCrossAuctions(seller, currentItemId) {
+  async function auditSellerCrossAuctions(seller, currentItemId, extraRingAuthors) {
     const parser = new DOMParser();
     const itemIds = [];
     if (currentItemId) itemIds.push(currentItemId);
@@ -213,6 +213,9 @@
       } catch (_) {}
     }
 
+    const commFlags = await D.fetchCommunityFlags().catch(() => ({}));
+    const ringPool = D.collectRingAuthorsFromFlags(commFlags).concat(extraRingAuthors || []);
+
     const bidderToItems = {};
     const bidderScores = {};
     const reasons = [];
@@ -226,7 +229,7 @@
         if (!r.ok) continue;
         const html = await r.text();
         const doc = parser.parseFromString(html, 'text/html');
-        const bres = D.analyzeBidHistory(doc);
+        const bres = D.analyzeBidHistory(doc, ringPool);
         if (bres.totalBids > 0) auctionsChecked++;
         worstRisk = Math.max(worstRisk, bres.risk || 0);
         if (bres.risk > 0 && bres.reasons && bres.reasons.length) {
@@ -273,6 +276,7 @@
     maxPages = maxPages || 7;
     const combinedReasons = [];
     let combinedSamples = [];
+    let dupAuthors = [];
     let worstRisk = 0;
 
     // 1. Deep Seller Feedback profile (200/page x up to 7 pages = 1,400 reviews)
@@ -282,19 +286,20 @@
         worstRisk = Math.max(worstRisk, fres.risk || 0);
         combinedReasons.push(...(fres.reasons || []).map((x) => `[Feedback] ${x}`));
         combinedSamples = fres.samples || [];
+        dupAuthors = fres.dupAuthors || [];
       } catch (e) {
         combinedReasons.push(`[Feedback] Could not fetch: ${e.message}`);
       }
     }
 
-    // 2. Deep Cross-Auction Bid-History Shill Check (current item + up to 4 other active auctions by seller)
+    // 2. Deep Cross-Auction Bid-History Shill Check (cross-checked against all known review-ring authors!)
     try {
-      const cres = await auditSellerCrossAuctions(links.seller, links.itemId);
+      const cres = await auditSellerCrossAuctions(links.seller, links.itemId, dupAuthors);
       worstRisk = Math.max(worstRisk, cres.risk || 0);
       if (cres.reasons.length) {
         combinedReasons.push(...cres.reasons);
       } else if (cres.auctionsChecked > 0) {
-        combinedReasons.push(`[Bids] Checked ${cres.auctionsChecked} seller auction(s) — no shill overlap detected`);
+        combinedReasons.push(`[Bids] Checked ${cres.auctionsChecked} seller auction(s) — no shill or review-ring overlap detected`);
       }
     } catch (e) {
       combinedReasons.push(`[Bids] Could not audit: ${e.message}`);
@@ -308,6 +313,7 @@
       risk: worstRisk,
       reasons: combinedReasons.length ? combinedReasons : ['No seller feedback or bid anomalies detected'],
       samples: combinedSamples,
+      dupAuthors,
       links,
       checkedAt: new Date().toISOString(),
     };
@@ -414,12 +420,12 @@
     if (msg.type === 'ESD_DEEP_AUDIT_SELLER') {
       (async () => {
         const fres = await deepFetchSellerFeedback(msg.seller, msg.maxPages || 7);
-        const cres = await auditSellerCrossAuctions(msg.seller, null);
+        const cres = await auditSellerCrossAuctions(msg.seller, null, fres.dupAuthors || []);
         const risk = Math.max(fres.risk || 0, cres.risk || 0);
         const status = risk >= 3 ? 'flagged' : risk >= 1 ? 'suspicious' : 'clean';
         const reasons = [...(fres.reasons || []), ...(cres.reasons || [])];
         if (!cres.reasons.length && cres.auctionsChecked > 0) {
-          reasons.push(`Checked ${cres.auctionsChecked} seller auction(s) — no shill overlap`);
+          reasons.push(`Checked ${cres.auctionsChecked} seller auction(s) — no shill or review-ring overlap`);
         }
         sendResponse({
           ok: true,
@@ -430,6 +436,7 @@
             totalReviews: fres.totalReviews,
             distinctDups: fres.distinctDups,
             dupCount: fres.dupCount,
+            dupAuthors: fres.dupAuthors || [],
             pagesFetched: fres.pagesFetched,
             auctionsChecked: cres.auctionsChecked,
             reasons,

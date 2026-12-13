@@ -58,7 +58,7 @@
     );
   }
 
-  function analyzeBidHistory(doc) {
+  function analyzeBidHistory(doc, knownRingAuthors) {
     doc = doc || document;
     const rows = Array.from(
       doc.querySelectorAll('table tr, [data-testid="bid-history-row"], .ui-bid-history-row')
@@ -83,6 +83,24 @@
 
     const reasons = [];
     let risk = 0;
+
+    // Cross-check against known copy-paste review-ring authors (exact masked ID + score within ±3)
+    const ringPool = Array.isArray(knownRingAuthors) ? knownRingAuthors : loadRingAuthors();
+    if (ringPool.length && bids.length) {
+      const matched = new Set();
+      for (const b of bids) {
+        for (const a of ringPool) {
+          if (!a || !a.id) continue;
+          if (a.id.toLowerCase() === b.bidder && Math.abs((a.score ?? -999) - b.score) <= 3) {
+            matched.add(`${b.bidder}(${b.score})${a.seller ? ' from ' + a.seller : ''}`);
+          }
+        }
+      }
+      if (matched.size) {
+        risk += 4;
+        reasons.push(`🚨 REVIEW-RING SHILL MATCH: Bidder(s) ${Array.from(matched).slice(0, 3).join(', ')} match known copy-paste review authors!`);
+      }
+    }
 
     const uniqueLow = new Set(bids.filter((b) => b.score <= 5).map((b) => b.bidder));
     const lowBids = bids.filter((b) => b.score < 10);
@@ -155,23 +173,48 @@
         autoSkipped++;
         continue;
       }
-      reviews.push({ text, norm: normalizeText(text), el: rowEl || el });
+      const rowTxt = rowEl ? (rowEl.innerText || '').replace(/\s+/g, ' ') : '';
+      const am = rowTxt.match(/([a-z0-9][*]{2,}[a-z0-9])\s*\(\s*(\d+)\s*\)/i);
+      const author = am ? am[1].toLowerCase() : '';
+      const authorScore = am ? parseInt(am[2], 10) : null;
+      reviews.push({ text, norm: normalizeText(text), el: rowEl || el, author, authorScore });
     }
     return { reviews, autoSkipped };
+  }
+
+  const RING_AUTHORS_KEY = 'esd_ring_authors_v1';
+  function loadRingAuthors() {
+    try { return JSON.parse(localStorage.getItem(RING_AUTHORS_KEY) || '[]'); } catch (_) { return []; }
+  }
+  function saveRingAuthors(list) {
+    if (!Array.isArray(list) || !list.length) return;
+    try {
+      const cur = loadRingAuthors();
+      const map = new Map(cur.map((a) => [`${a.id}|${a.score}`, a]));
+      for (const a of list) {
+        if (a && a.id && a.score != null) map.set(`${a.id.toLowerCase()}|${a.score}`, a);
+      }
+      localStorage.setItem(RING_AUTHORS_KEY, JSON.stringify(Array.from(map.values()).slice(-500)));
+    } catch (_) {}
   }
 
   function scoreReviews(reviews, autoSkipped, seller) {
     const groups = {};
     for (const r of reviews) {
       if (!r.norm) continue;
-      if (!groups[r.norm]) groups[r.norm] = { text: r.text, count: 0, els: [] };
+      if (!groups[r.norm]) groups[r.norm] = { text: r.text, count: 0, els: [], authors: [] };
       groups[r.norm].count++;
       if (r.el) groups[r.norm].els.push(r.el);
+      if (r.author && r.authorScore != null) {
+        groups[r.norm].authors.push({ id: r.author, score: r.authorScore });
+      }
     }
 
     let dupCount = 0;
     const exactClusters = [];
     const dupEls = [];
+    const dupAuthorMap = new Map();
+    const resolvedSeller = seller || extractSellerFromUrl();
     for (const [norm, g] of Object.entries(groups)) {
       if (g.count < 2) continue;
       const isUltraShort = norm.length <= 12;
@@ -180,8 +223,16 @@
       const longExact = norm.length >= 20 && g.count >= 3;
       exactClusters.push({ text: g.text, count: g.count, longExact, els: g.els });
       for (const el of g.els) dupEls.push({ el, text: g.text, count: g.count });
+      for (const a of g.authors) {
+        const ak = `${a.id}|${a.score}`;
+        const prev = dupAuthorMap.get(ak) || { id: a.id, score: a.score, seller: resolvedSeller, count: 0 };
+        prev.count++;
+        dupAuthorMap.set(ak, prev);
+      }
     }
     exactClusters.sort((a, b) => b.count - a.count);
+    const dupAuthors = Array.from(dupAuthorMap.values()).sort((a, b) => b.count - a.count);
+    if (dupAuthors.length) saveRingAuthors(dupAuthors);
 
     // Highlight all duplicated review rows directly on the page
     exactClusters.forEach((c, idx) => {
@@ -214,6 +265,10 @@
     if (distinctDups > 0) {
       reasons.push(`${distinctDups} distinct duplicated message(s) · ${dupCount}/${total} (${Math.round(dupRate * 100)}%) visible human reviews`);
     }
+    if (dupAuthors.length > 0) {
+      const topA = dupAuthors.slice(0, 4).map((a) => `${a.id}(${a.score})`).join(', ');
+      reasons.push(`Tracked ${dupAuthors.length} duplicate-review author signature(s) for shill cross-check: ${topA}`);
+    }
     if (total >= 5 && dupRate >= 0.25) {
       risk += 3;
     }
@@ -233,12 +288,13 @@
     const status = risk >= 3 ? 'flagged' : risk >= 1 ? 'suspicious' : 'clean';
     return {
       pageType: 'feedback_profile',
-      seller: seller || extractSellerFromUrl(),
+      seller: resolvedSeller,
       status,
       risk,
       totalReviews: total,
       distinctDups,
       dupCount,
+      dupAuthors,
       autoSkipped,
       reasons: reasons.length ? reasons : [`${total} visible human reviews scanned — 0 duplicates found`],
       samples: exactClusters.map((c) => `"${c.text.slice(0, 90)}" (${c.count}×)`),
@@ -489,6 +545,7 @@
 
   async function uploadSellerFlag(res) {
     if (!res || !res.seller) return false;
+    const dupAuthorStrs = (res.dupAuthors || []).slice(0, 50).map((a) => `${a.id}|${a.score}`);
     // Prefer extension background script (exempt from eBay page CSP)
     const bgResp = await sendBgMessage({
       type: 'ESD_FB_UPLOAD',
@@ -496,6 +553,7 @@
         seller: res.seller,
         status: res.status || 'flagged',
         reasons: (res.reasons || []).slice(0, 10),
+        dupAuthors: dupAuthorStrs,
         checkedAt: res.checkedAt || new Date().toISOString(),
       },
     });
@@ -508,11 +566,13 @@
     if (!auth) return false;
     const sid = encodeURIComponent(res.seller.toLowerCase().replace(/[^a-z0-9._-]/g, '_'));
     const reasonsArr = (res.reasons || []).slice(0, 10).map((s) => ({ stringValue: String(s) }));
+    const dupArr = dupAuthorStrs.map((s) => ({ stringValue: String(s) }));
     const body = {
       fields: {
         seller: { stringValue: String(res.seller) },
         status: { stringValue: String(res.status || 'flagged') },
         reasons: { arrayValue: { values: reasonsArr } },
+        dupAuthors: { arrayValue: { values: dupArr } },
         checkedAt: { stringValue: res.checkedAt || new Date().toISOString() },
       },
     };
@@ -530,6 +590,26 @@
       console.error('[eBay Shill Detector] Direct upload error:', e);
       return false;
     }
+  }
+
+  function collectRingAuthorsFromFlags(flagsMap) {
+    const map = new Map();
+    for (const a of loadRingAuthors()) {
+      if (a && a.id && a.score != null) map.set(`${a.id}|${a.score}`, a);
+    }
+    for (const entry of Object.values(flagsMap || {})) {
+      const seller = entry.seller || '';
+      for (const item of entry.dupAuthors || []) {
+        if (typeof item === 'string' && item.includes('|')) {
+          const [id, sc] = item.split('|');
+          const score = parseInt(sc, 10);
+          if (id && !isNaN(score)) map.set(`${id}|${score}`, { id, score, seller });
+        } else if (item && item.id && item.score != null) {
+          map.set(`${item.id}|${item.score}`, { id: item.id, score: item.score, seller: item.seller || seller });
+        }
+      }
+    }
+    return Array.from(map.values());
   }
 
   async function fetchCommunityFlags(force) {
@@ -687,6 +767,9 @@
     scanSearchResults,
     loadLocalFlags,
     saveLocalFlag,
+    loadRingAuthors,
+    saveRingAuthors,
+    collectRingAuthorsFromFlags,
     fetchCommunityFlags,
     uploadSellerFlag,
     renderOverlay,

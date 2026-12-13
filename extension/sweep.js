@@ -203,6 +203,7 @@
               }
 
               // Deep-audit seller feedback profile (7x200) + cross-auction shill overlap
+              let dupAuthors = [];
               if (s.score > 0) {
                 try {
                   const audit = await sendTabMsg(workerTabId, { type: 'ESD_DEEP_AUDIT_SELLER', seller: s.seller, maxPages: 7 }, 60000);
@@ -211,7 +212,8 @@
                     if (ar.status === 'flagged') status = 'flagged';
                     else if (ar.status === 'suspicious' && status === 'clean') status = 'suspicious';
                     reasons.push(...(ar.reasons || []));
-                    addLog(`  ↳ ${s.seller} (${s.score}): ${ar.totalReviews} rev/${ar.pagesFetched}pg · ${ar.distinctDups || 0} dups · ${ar.auctionsChecked || 0} auc [${status.toUpperCase()}]`, status === 'flagged' ? 'hit' : 'info');
+                    dupAuthors = ar.dupAuthors || [];
+                    addLog(`  ↳ ${s.seller} (${s.score}): ${ar.totalReviews} rev/${ar.pagesFetched}pg · ${ar.distinctDups || 0} dups · ${dupAuthors.length} ring-IDs · ${ar.auctionsChecked || 0} auc [${status.toUpperCase()}]`, status === 'flagged' ? 'hit' : 'info');
                   }
                 } catch (audErr) {
                   totalErrors++;
@@ -231,6 +233,7 @@
                       seller: s.seller,
                       status,
                       reasons: reasons.length ? reasons : [`Verified clean (${s.score} feedback)`],
+                      dupAuthors,
                       checkedAt: new Date().toISOString(),
                     }),
                     12000,

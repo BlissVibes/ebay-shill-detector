@@ -37,11 +37,13 @@
     const auth = await fbGetAuth();
     const sid = encodeURIComponent(String(res.seller).toLowerCase().replace(/[^a-z0-9._-]/g, '_'));
     const reasonsArr = (res.reasons || []).slice(0, 10).map((s) => ({ stringValue: String(s) }));
+    const dupArr = (res.dupAuthors || []).slice(0, 50).map((s) => ({ stringValue: String(s) }));
     const body = {
       fields: {
         seller: { stringValue: String(res.seller) },
         status: { stringValue: String(res.status || 'flagged') },
         reasons: { arrayValue: { values: reasonsArr } },
+        dupAuthors: { arrayValue: { values: dupArr } },
         checkedAt: { stringValue: res.checkedAt || new Date().toISOString() },
       },
     };
@@ -80,6 +82,7 @@
         seller,
         status: f.status?.stringValue || 'flagged',
         reasons: (f.reasons?.arrayValue?.values || []).map((v) => v.stringValue).filter(Boolean),
+        dupAuthors: (f.dupAuthors?.arrayValue?.values || []).map((v) => v.stringValue).filter(Boolean),
         checkedAt: f.checkedAt?.stringValue || '',
         source: 'community',
       };
