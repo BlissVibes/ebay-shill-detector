@@ -105,15 +105,13 @@
         hitReason = 'Classified Ad (no eBay Buyer Protection)';
       }
 
-      // Check seller text like "sellername (0) 0%"
-      const sm = txt.match(/([a-z0-9._-]{3,35})\s*\((\d+)\)/i);
-      if (sm) {
-        const sName = sm[1].toLowerCase();
-        const sScore = parseInt(sm[2], 10);
+      const info = extractCardSeller(card);
+      if (info) {
+        const sName = info.seller.toLowerCase();
         if (sellerFlags[sName] && sellerFlags[sName].status === 'flagged') {
-          hitReason = `🚩 Flagged Seller (${sName}): ${(sellerFlags[sName].reasons || [])[0] || 'Fake/Shill risk'}`;
-        } else if (settings.flagZeroFeedback && sScore === 0) {
-          hitReason = '⚠️ Zero-Feedback Seller (0)';
+          hitReason = `🚩 Flagged Seller (${info.seller}): ${(sellerFlags[sName].reasons || [])[0] || 'Fake/Shill risk'}`;
+        } else if (settings.flagZeroFeedback && info.score === 0) {
+          hitReason = `⚠️ Zero-Feedback Seller (${info.seller}: 0)`;
         }
       }
 
@@ -189,6 +187,25 @@
     }
   }
 
+  const BAD_SELLER_WORDS = new Set(['seller', 'feedback', 'ratings', 'rating', 'reviews', 'review', 'bids', 'bid', 'watchers', 'sold', 'shipping', 'free', 'new', 'used', 'psa', 'cgc', 'bgs', 'tag', 'pokemon', 'chinese', 'japanese', 'english', 'box', 'pack', 'card', 'booster', 'edition', 'holo', 'mint', 'gem', 'lot', 'set', 'from', 'more', 'items']);
+
+  function extractCardSeller(card) {
+    const infoEl = card.querySelector('.s-item__seller-info-text, .s-card__seller-info, [class*="seller-info"]');
+    const pool = infoEl ? (infoEl.innerText || '') : (card.innerText || '');
+    const cleaned = pool.replace(/\s+/g, ' ');
+    // Prefer full pattern: username (123) 99.5%
+    let m = cleaned.match(/\b([a-z0-9][a-z0-9._-]{2,34})\s*\(\s*([\d,]+)\s*\)\s*([\d.]+)%/i);
+    if (!m && infoEl) {
+      m = cleaned.match(/\b([a-z0-9][a-z0-9._-]{2,34})\s*\(\s*([\d,]+)\s*\)/i);
+    }
+    if (!m) return null;
+    const seller = m[1];
+    if (BAD_SELLER_WORDS.has(seller.toLowerCase())) return null;
+    const score = parseInt(m[2].replace(/,/g, ''), 10);
+    const pct = m[3] ? parseFloat(m[3]) : null;
+    return { seller, score, pct };
+  }
+
   api.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (!msg || msg.type !== 'ESD_SCAN_SEARCH') return;
     const cards = Array.from(document.querySelectorAll('li.s-item, li.s-card, [data-viewport]'));
@@ -197,16 +214,15 @@
     for (const card of cards) {
       const txt = (card.innerText || '').replace(/\s+/g, ' ');
       const isClassified = txt.toLowerCase().includes('classified ad');
-      const sm = txt.match(/([a-z0-9._-]{3,35})\s*\((\d+)\)(?:\s*([\d.]+)%)?/i);
-      if (!sm) continue;
-      const seller = sm[1];
-      const key = seller.toLowerCase();
+      const info = extractCardSeller(card);
+      if (!info) continue;
+      const key = info.seller.toLowerCase();
       if (seen.has(key)) continue;
       seen.add(key);
       sellers.push({
-        seller,
-        score: parseInt(sm[2], 10),
-        pct: sm[3] ? parseFloat(sm[3]) : null,
+        seller: info.seller,
+        score: info.score,
+        pct: info.pct,
         isClassified,
       });
     }
