@@ -53,5 +53,24 @@
     api.storage.local.set({ sellerFlags: {} }, render);
   });
 
+  // Hidden Admin Mode unlock (click title 5 times)
+  let clicks = 0;
+  const adminRow = document.getElementById('adminRow');
+  api.storage.local.get(['adminUnlocked'], (res) => {
+    if (res && res.adminUnlocked) adminRow.style.display = 'flex';
+  });
+  document.getElementById('titleHeading').addEventListener('click', () => {
+    clicks++;
+    if (clicks >= 5) {
+      clicks = 0;
+      const show = adminRow.style.display === 'none';
+      adminRow.style.display = show ? 'flex' : 'none';
+      api.storage.local.set({ adminUnlocked: show });
+    }
+  });
+  document.getElementById('adminSweepBtn').addEventListener('click', () => {
+    api.tabs.create({ url: api.runtime.getURL('sweep.html') });
+  });
+
   render();
 })();

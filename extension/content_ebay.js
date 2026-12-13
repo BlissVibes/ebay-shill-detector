@@ -189,5 +189,30 @@
     }
   }
 
+  api.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+    if (!msg || msg.type !== 'ESD_SCAN_SEARCH') return;
+    const cards = Array.from(document.querySelectorAll('li.s-item, li.s-card, [data-viewport]'));
+    const sellers = [];
+    const seen = new Set();
+    for (const card of cards) {
+      const txt = (card.innerText || '').replace(/\s+/g, ' ');
+      const isClassified = txt.toLowerCase().includes('classified ad');
+      const sm = txt.match(/([a-z0-9._-]{3,35})\s*\((\d+)\)(?:\s*([\d.]+)%)?/i);
+      if (!sm) continue;
+      const seller = sm[1];
+      const key = seller.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      sellers.push({
+        seller,
+        score: parseInt(sm[2], 10),
+        pct: sm[3] ? parseFloat(sm[3]) : null,
+        isClassified,
+      });
+    }
+    sendResponse({ ok: true, cards: cards.length, sellers });
+    return true;
+  });
+
   init();
 })();

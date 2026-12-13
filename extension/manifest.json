@@ -3,7 +3,7 @@
   "name": "eBay Shill & Fake-Review Detector",
   "version": "0.1.0",
   "description": "Detects eBay auction shill bidders, copy-paste fake seller reviews (excluding eBay auto-feedback), and filters low-rep/flagged sellers in search results.",
-  "permissions": ["storage"],
+  "permissions": ["storage", "tabs"],
   "host_permissions": [
     "https://www.ebay.com/*",
     "https://*.ebay.com/*",

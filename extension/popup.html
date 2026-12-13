@@ -20,7 +20,7 @@
   </style>
 </head>
 <body>
-  <h1>🛡️ eBay Shill Detector</h1>
+  <h1 id="titleHeading" style="cursor:pointer;" title="eBay Shill Detector">🛡️ eBay Shill Detector</h1>
   <label>
     <span>Search Filter Mode</span>
     <select id="filterMode">
@@ -47,6 +47,9 @@
   <div class="row">
     <button id="exportBtn">📋 Export JSON</button>
     <button id="clearBtn">🗑️ Clear Cache</button>
+  </div>
+  <div id="adminRow" class="row" style="display:none;">
+    <button id="adminSweepBtn" style="width:100%;background:#065f46;border-color:#10b981;color:#ecfdf5;">🔒 Admin: Chinese Exclusives Sweep (max 2/day)</button>
   </div>
   <script src="popup.js"></script>
 </body>
