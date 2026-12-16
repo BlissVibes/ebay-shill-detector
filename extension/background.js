@@ -92,6 +92,27 @@
     return flags;
   }
 
+  const CENTERING_API = 'https://candidates.170.9.11.19.sslip.io/grade_centering';
+
+  async function gradePsaCentering(payload) {
+    const r = await fetch(CENTERING_API, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload || {}),
+    });
+    const txt = await r.text();
+    let data = null;
+    try {
+      data = txt ? JSON.parse(txt) : null;
+    } catch (_) {
+      throw new Error(`HTTP ${r.status}: ${txt.slice(0, 120)}`);
+    }
+    if (!r.ok || !data) {
+      throw new Error((data && data.error) || `HTTP ${r.status}`);
+    }
+    return data;
+  }
+
   api.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (!msg) return;
     if (msg.type === 'ESD_FB_UPLOAD') {
@@ -104,6 +125,12 @@
       fbFetchFlags(!!msg.force)
         .then((flags) => sendResponse({ ok: true, flags }))
         .catch((e) => sendResponse({ ok: false, error: e.message || String(e), flags: {} }));
+      return true;
+    }
+    if (msg.type === 'ESD_PSA_GRADE_CENTERING') {
+      gradePsaCentering(msg.payload)
+        .then((data) => sendResponse({ ok: true, data }))
+        .catch((e) => sendResponse({ ok: false, error: e.message || String(e) }));
       return true;
     }
   });

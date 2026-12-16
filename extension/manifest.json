@@ -1,13 +1,17 @@
 {
   "manifest_version": 3,
   "name": "eBay Shill & Fake-Review Detector",
-  "version": "0.3.4",
-  "description": "Detects eBay auction shill bidders, copy-paste fake seller reviews (excluding eBay auto-feedback), and filters low-rep/flagged sellers in search results.",
+  "version": "0.3.5",
+  "description": "Detects eBay auction shill bidders, copy-paste fake seller reviews (excluding eBay auto-feedback), exports eBay cart to Crossgrade EV Calculator, and grades official PSA cert scans right on psacard.com.",
   "permissions": ["storage", "tabs"],
   "host_permissions": [
     "https://www.ebay.com/*",
     "https://*.ebay.com/*",
-    "https://*.googleapis.com/*"
+    "https://*.googleapis.com/*",
+    "https://www.psacard.com/*",
+    "https://*.psacard.com/*",
+    "https://*.cloudfront.net/*",
+    "https://candidates.170.9.11.19.sslip.io/*"
   ],
   "background": {
     "scripts": ["background.js"],
@@ -45,6 +49,15 @@
     {
       "matches": ["https://*.vercel.app/*", "http://localhost/*"],
       "js": ["content_site.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://www.psacard.com/cert/*",
+        "https://psacard.com/cert/*",
+        "https://*.cloudfront.net/cert/*"
+      ],
+      "js": ["content_psa.js"],
       "run_at": "document_idle"
     }
   ]
