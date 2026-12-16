@@ -23,6 +23,136 @@
     return new Promise((resolve) => api.storage.local.set(obj, resolve));
   }
 
+  const DEFAULT_CALC_BASE = 'https://pokemon-bulk-simulator.vercel.app/candidates';
+  let calcBaseUrlCache = DEFAULT_CALC_BASE;
+  let cartBarDismissed = false;
+  let cartObserverAttached = false;
+
+  async function getCalcBaseUrl() {
+    try {
+      const res = await storageGet(['calcBaseUrl']);
+      if (res && res.calcBaseUrl) {
+        calcBaseUrlCache = res.calcBaseUrl;
+        return calcBaseUrlCache;
+      }
+    } catch (_) {}
+    return DEFAULT_CALC_BASE;
+  }
+
+  function isCartPage() {
+    const h = (location.hostname || '').toLowerCase();
+    const p = (location.pathname || '').toLowerCase();
+    return h.startsWith('cart.') || /^\/(cart|sc)(\/|$)/.test(p);
+  }
+
+  function extractActiveCartItems(doc) {
+    doc = doc || document;
+    const exRe = /saved[-_]?for[-_]?later|savedforlater|merch|carousel|similar|sponsored|recommend|recently[-_]?viewed|related[-_]?items/i;
+    const hdRe = /saved for later|sponsored|similar|recently viewed|related|you may also like|frequently bought/i;
+    function isEx(el) {
+      let c = el;
+      while (c && c.nodeType === 1) {
+        const t = (c.tagName || '').toUpperCase();
+        if (t === 'HEADER' || t === 'FOOTER' || t === 'NAV' || t === 'ASIDE') return true;
+        const cls = typeof c.className === 'string' ? c.className : '';
+        const mk = `${c.id || ''} ${cls} ${c.getAttribute('data-test-id') || ''} ${c.getAttribute('data-testid') || ''}`;
+        if (exRe.test(mk)) return true;
+        if (t === 'SECTION' || t === 'DIV') {
+          const hd = c.querySelector(':scope > h1, :scope > h2, :scope > h3, :scope > div > h2, :scope > div > h3');
+          if (hd && hdRe.test((hd.textContent || '').trim())) return true;
+        }
+        c = c.parentElement;
+      }
+      return false;
+    }
+
+    const seen = new Set();
+    const items = [];
+    const pushItem = (id, qty) => {
+      if (!id || seen.has(id) || items.length >= 40) return;
+      seen.add(id);
+      const q = parseInt(qty, 10);
+      items.push({ id, qty: q >= 1 && q <= 99 ? q : 1 });
+    };
+
+    const rows = doc.querySelectorAll('.cart-bucket-lineitem, [data-test-id="cart-item"], [data-testid="cart-item"], .cart-bucket .listsummary, [data-test-id="cart-bucket"] li');
+    for (const row of rows) {
+      if (isEx(row)) continue;
+      const a = row.querySelector('a[href*="/itm/"]');
+      if (!a) continue;
+      const m = String(a.getAttribute('href') || a.href || '').match(/\/itm\/(?:[^/?#]+\/)?(\d{9,15})/i);
+      if (!m) continue;
+      const sel = row.querySelector('select[data-test-id="qty-dropdown"], select[aria-label*="Quantity" i], select[name*="qty" i], select');
+      const qv = sel ? sel.value : 1;
+      pushItem(m[1], qv);
+    }
+
+    if (!items.length) {
+      const links = doc.querySelectorAll('main a[href*="/itm/"], #mainContent a[href*="/itm/"], .app-cart a[href*="/itm/"], a[href*="/itm/"]');
+      for (const lk of links) {
+        if (isEx(lk)) continue;
+        const m = String(lk.getAttribute('href') || lk.href || '').match(/\/itm\/(?:[^/?#]+\/)?(\d{9,15})/i);
+        if (m) pushItem(m[1], 1);
+      }
+    }
+
+    return items;
+  }
+
+  function renderCartCalcBar() {
+    let bar = document.getElementById('esd-cart-calc-bar');
+    if (cartBarDismissed) {
+      if (bar) bar.remove();
+      return;
+    }
+    const items = extractActiveCartItems(document);
+    if (!items.length) {
+      if (bar) bar.remove();
+      return;
+    }
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.id = 'esd-cart-calc-bar';
+      bar.style.cssText = [
+        'position:fixed', 'bottom:16px', 'right:16px', 'z-index:2147483647',
+        'background:#0f172a', 'color:#f8fafc', 'border:2px solid #10b981',
+        'border-radius:10px', 'padding:8px 12px', 'display:flex', 'align-items:center',
+        'gap:10px', 'font-family:-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif',
+        'font-size:12px', 'box-shadow:0 8px 24px rgba(0,0,0,0.55)',
+      ].join(';');
+      document.body.appendChild(bar);
+    }
+    bar.innerHTML = '';
+
+    const label = document.createElement('span');
+    label.style.cssText = 'font-weight:700;color:#6ee7b7;';
+    label.textContent = `🛒 ${items.length} Cart Item${items.length === 1 ? '' : 's'}`;
+    bar.appendChild(label);
+
+    const sendBtn = document.createElement('button');
+    sendBtn.textContent = '🧮 Send to Crossgrade Calc';
+    sendBtn.style.cssText = 'background:#059669;color:#fff;border:none;border-radius:6px;padding:6px 10px;font-size:11px;font-weight:700;cursor:pointer;';
+    sendBtn.onclick = () => {
+      const latest = extractActiveCartItems(document);
+      if (!latest.length) return;
+      const payload = latest.map((x) => `${x.id}:${x.qty}`).join(',');
+      const url = `${calcBaseUrlCache}?import_cart=${encodeURIComponent(payload)}`;
+      const w = window.open(url, '_blank', 'noopener');
+      if (!w) location.href = url;
+    };
+    bar.appendChild(sendBtn);
+
+    const closeBtn = document.createElement('button');
+    closeBtn.textContent = '✕';
+    closeBtn.title = 'Dismiss bar';
+    closeBtn.style.cssText = 'background:transparent;border:none;color:#94a3b8;cursor:pointer;font-size:14px;padding:0 4px;';
+    closeBtn.onclick = () => {
+      cartBarDismissed = true;
+      bar.remove();
+    };
+    bar.appendChild(closeBtn);
+  }
+
   async function getStore() {
     const res = await storageGet(['sellerFlags', 'settings']);
     return {
@@ -324,15 +454,31 @@
         await D.uploadSellerFlag(result).catch(() => {});
       }
     }
-    D.renderOverlay(result, { digFn: () => digItemSellerAndBids(links, 7, true) });
+    const calcItemUrl = links.itemId ? `${calcBaseUrlCache}?import_cart=${encodeURIComponent(links.itemId + ':1')}` : '';
+    D.renderOverlay(result, { digFn: () => digItemSellerAndBids(links, 7, true), calcItemUrl });
     return result;
   }
 
   async function init(forceManual) {
+    await getCalcBaseUrl();
     const { sellerFlags, settings } = await getStore();
     const commFlags = await D.fetchCommunityFlags();
     const mergedFlags = Object.assign({}, commFlags, sellerFlags);
     const p = location.pathname.toLowerCase();
+
+    if (isCartPage()) {
+      renderCartCalcBar();
+      if (!cartObserverAttached && document.body) {
+        cartObserverAttached = true;
+        let t = null;
+        const obs = new MutationObserver(() => {
+          if (t) clearTimeout(t);
+          t = setTimeout(renderCartCalcBar, 250);
+        });
+        obs.observe(document.body, { childList: true, subtree: true });
+      }
+      return;
+    }
 
     if (p.includes('/sch/')) {
       applySearchFilter(mergedFlags, settings);
@@ -357,6 +503,7 @@
       const links = D.getItemQuickLinks(document);
       const cached = D.lookupSellerFlag(mergedFlags, links.seller);
       const verifiedInDb = isFreshVerification(cached);
+      const calcItemUrl = links.itemId ? `${calcBaseUrlCache}?import_cart=${encodeURIComponent(links.itemId + ':1')}` : '';
 
       if (forceManual) {
         D.renderOverlay({
@@ -365,7 +512,7 @@
           status: 'info',
           reasons: ['🔎 Running deep feedback (7×200) + cross-auction shill research...'],
           links,
-        });
+        }, { calcItemUrl });
         await digItemSellerAndBids(links, 7, true);
       } else if (!verifiedInDb && isChineseExclusiveListing()) {
         D.renderOverlay({
@@ -374,10 +521,10 @@
           status: 'info',
           reasons: ['🇨🇳 New unverified Chinese Exclusive seller — running deep feedback (7×200) + cross-auction bid audit...'],
           links,
-        });
+        }, { calcItemUrl });
         await digItemSellerAndBids(links, 7, true);
       } else if (verifiedInDb) {
-        D.renderOverlay(Object.assign({}, cached, { links }), { digFn: () => digItemSellerAndBids(links, 7, true) });
+        D.renderOverlay(Object.assign({}, cached, { links }), { digFn: () => digItemSellerAndBids(links, 7, true), calcItemUrl });
       } else {
         D.renderOverlay({
           pageType: 'item',
@@ -386,7 +533,7 @@
           reasons: ['Seller not yet in DB. Click "Check Seller & Bids" for deep feedback (7×200) + cross-auction bid research.'],
           links,
           checkedAt: new Date().toISOString(),
-        }, { digFn: () => digItemSellerAndBids(links, 7, true) });
+        }, { digFn: () => digItemSellerAndBids(links, 7, true), calcItemUrl });
       }
     } else if (forceManual) {
       await D.runAuto();
@@ -413,6 +560,23 @@
 
   api.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (!msg) return;
+    if (msg.type === 'ESD_SEND_CART_TO_CALC') {
+      (async () => {
+        const calcBaseUrl = await getCalcBaseUrl();
+        if (isCartPage()) {
+          const items = extractActiveCartItems(document);
+          sendResponse({ ok: items.length > 0, mode: 'cart', items, calcBaseUrl });
+          return;
+        }
+        const m = (location.pathname || '').match(/\/itm\/(?:[^/?#]+\/)?(\d{9,15})/i);
+        if (m) {
+          sendResponse({ ok: true, mode: 'item', items: [{ id: m[1], qty: 1 }], calcBaseUrl });
+          return;
+        }
+        sendResponse({ ok: false, reason: 'not_cart_or_item', calcBaseUrl });
+      })();
+      return true;
+    }
     if (msg.type === 'ESD_RUN_MANUAL_SCAN') {
       init(true).then(() => sendResponse({ ok: true })).catch((e) => sendResponse({ ok: false, error: e.message }));
       return true;

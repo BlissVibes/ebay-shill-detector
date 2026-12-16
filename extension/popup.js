@@ -78,6 +78,59 @@
     }
   });
 
+  const DEFAULT_CALC_BASE = 'https://pokemon-bulk-simulator.vercel.app/candidates';
+  function sendMsgToTab(tabId, msg) {
+    if (isPromiseApi) return api.tabs.sendMessage(tabId, msg);
+    return new Promise((resolve, reject) => {
+      api.tabs.sendMessage(tabId, msg, (r) => {
+        if (api.runtime.lastError) reject(new Error(api.runtime.lastError.message));
+        else resolve(r);
+      });
+    });
+  }
+
+  document.getElementById('sendCartCalcBtn').addEventListener('click', async () => {
+    const btn = document.getElementById('sendCartCalcBtn');
+    const orig = '🧮 Send eBay Cart / Item → Crossgrade Calc';
+    btn.textContent = 'Reading eBay tab...';
+    try {
+      const store = await storageGet(['calcBaseUrl']);
+      const calcBase = (store && store.calcBaseUrl) || DEFAULT_CALC_BASE;
+      const tabs = await queryActiveTab();
+      const tab = tabs && tabs[0];
+      const tabUrl = (tab && tab.url) || '';
+
+      if (/^https?:\/\/[^/]*\.ebay\./i.test(tabUrl)) {
+        const itmMatch = tabUrl.match(/\/itm\/(?:[^/?#]+\/)?(\d{9,15})/i);
+        if (itmMatch) {
+          const url = `${calcBase}?import_cart=${encodeURIComponent(`${itmMatch[1]}:1`)}`;
+          api.tabs.create({ url });
+          btn.textContent = '✓ Sent listing to Calc!';
+          setTimeout(() => (btn.textContent = orig), 1600);
+          return;
+        }
+        try {
+          const res = await sendMsgToTab(tab.id, { type: 'ESD_SEND_CART_TO_CALC' });
+          if (res && res.ok && Array.isArray(res.items) && res.items.length) {
+            const payload = res.items.map((x) => `${x.id}:${x.qty || 1}`).join(',');
+            const url = `${res.calcBaseUrl || calcBase}?import_cart=${encodeURIComponent(payload)}`;
+            api.tabs.create({ url });
+            btn.textContent = `✓ Sent ${res.items.length} item(s)!`;
+            setTimeout(() => (btn.textContent = orig), 1800);
+            return;
+          }
+        } catch (_) {}
+      }
+
+      api.tabs.create({ url: 'https://cart.ebay.com' });
+      btn.textContent = '🛒 Opening eBay Cart...';
+      setTimeout(() => (btn.textContent = orig), 1800);
+    } catch (e) {
+      btn.textContent = '⚠️ Error reading tab';
+      setTimeout(() => (btn.textContent = orig), 2000);
+    }
+  });
+
   document.getElementById('exportBtn').addEventListener('click', async () => {
     const res = await storageGet(['sellerFlags']);
     navigator.clipboard?.writeText(JSON.stringify((res && res.sellerFlags) || {}, null, 2));

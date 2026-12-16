@@ -505,6 +505,16 @@
       }
     }
 
+    if (opts.calcItemUrl) {
+      const ca = document.createElement('a');
+      ca.href = opts.calcItemUrl;
+      ca.target = '_blank';
+      ca.rel = 'noopener';
+      ca.textContent = '🧮 + Crossgrade Calc';
+      ca.style.cssText = 'background:#059669;color:#fff;text-decoration:none;border-radius:6px;padding:5px 9px;font-size:11px;font-weight:700;';
+      actions.appendChild(ca);
+    }
+
     if (result.seller && (result.status === 'flagged' || result.status === 'suspicious')) {
       const upBtn = document.createElement('button');
       upBtn.textContent = '☁️ Upload Flag to DB';
