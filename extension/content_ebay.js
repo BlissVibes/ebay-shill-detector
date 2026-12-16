@@ -23,7 +23,7 @@
     return new Promise((resolve) => api.storage.local.set(obj, resolve));
   }
 
-  const DEFAULT_CALC_BASE = 'https://pokemon-bulk-simulator.vercel.app/candidates';
+  const DEFAULT_CALC_BASE = 'https://pokebounty.vercel.app/candidates';
   let calcBaseUrlCache = DEFAULT_CALC_BASE;
   let cartBarDismissed = false;
   let cartObserverAttached = false;
@@ -47,23 +47,73 @@
 
   function extractActiveCartItems(doc) {
     doc = doc || document;
-    const exRe = /saved[-_]?for[-_]?later|savedforlater|merch|carousel|similar|sponsored|recommend|recently[-_]?viewed|related[-_]?items/i;
-    const hdRe = /saved for later|sponsored|similar|recently viewed|related|you may also like|frequently bought/i;
+    const exRe = /saved[-_]?for[-_]?later|savedforlater|similar[-_]?items|merch[-_]?module|sponsored[-_]?items|recently[-_]?viewed|related[-_]?items/i;
+    const hdRe = /^(?:saved for later|sponsored|similar|recently viewed|related|you may also like|frequently bought)/i;
+
+    function directHdText(c) {
+      if (c.children && c.children.length) {
+        for (const ch of c.children) {
+          const ct = (ch.tagName || '').toUpperCase();
+          if (ct === 'H1' || ct === 'H2' || ct === 'H3') return (ch.textContent || '').trim();
+        }
+      }
+      try {
+        const d = c.querySelector(':scope > h1, :scope > h2, :scope > h3');
+        if (d) return (d.textContent || '').trim();
+      } catch (_) {}
+      return '';
+    }
+
     function isEx(el) {
       let c = el;
       while (c && c.nodeType === 1) {
         const t = (c.tagName || '').toUpperCase();
-        if (t === 'HEADER' || t === 'FOOTER' || t === 'NAV' || t === 'ASIDE') return true;
+        const idv = c.id || '';
         const cls = typeof c.className === 'string' ? c.className : '';
-        const mk = `${c.id || ''} ${cls} ${c.getAttribute('data-test-id') || ''} ${c.getAttribute('data-testid') || ''}`;
+        if (t === 'BODY' || t === 'HTML' || t === 'MAIN' || idv === 'mainContent' || /(^|\s)app-cart(\s|$)/i.test(cls)) {
+          return false;
+        }
+        if (t === 'HEADER' || t === 'FOOTER' || t === 'NAV' || t === 'ASIDE') return true;
+        const h1 = c.querySelector ? c.querySelector('h1') : null;
+        if (h1 && /shopping cart/i.test(h1.textContent || '')) return false;
+        const cta = c.querySelector ? c.querySelector('[data-test-id="cta-top"], button[data-test-id*="checkout" i]') : null;
+        if (cta) return false;
+        const mk = `${idv} ${cls} ${c.getAttribute('data-test-id') || ''} ${c.getAttribute('data-testid') || ''}`;
         if (exRe.test(mk)) return true;
         if (t === 'SECTION' || t === 'DIV') {
-          const hd = c.querySelector(':scope > h1, :scope > h2, :scope > h3, :scope > div > h2, :scope > div > h3');
-          if (hd && hdRe.test((hd.textContent || '').trim())) return true;
+          const dht = directHdText(c);
+          if (dht && hdRe.test(dht)) return true;
         }
         c = c.parentElement;
       }
       return false;
+    }
+
+    function getIdFromNode(node) {
+      if (!node) return '';
+      const candidates = [];
+      if (node.tagName && node.tagName.toUpperCase() === 'A') {
+        candidates.push(node);
+      } else if (node.querySelectorAll) {
+        for (const a of node.querySelectorAll('a[href*="/itm/"], a[href*="item="], a[href*="itemId="]')) {
+          candidates.push(a);
+        }
+      }
+      candidates.push(node);
+      for (const el of candidates) {
+        const hr = String((el.getAttribute && el.getAttribute('href')) || el.href || '');
+        const m1 = hr.match(/\/itm\/(?:[^/?#"']+\/)?(\d{9,15})/i);
+        if (m1) return m1[1];
+        const m2 = hr.match(/[?&](?:item|itemId|itm)=(\d{9,15})\b/i);
+        if (m2) return m2[1];
+        if (el.getAttribute) {
+          for (const attr of ['data-itemid', 'data-item-id', 'data-listing-id']) {
+            const av = String(el.getAttribute(attr) || '').trim();
+            if (/^\d{9,15}$/.test(av)) return av;
+          }
+        }
+      }
+      return '';
     }
 
     const seen = new Set();
@@ -75,24 +125,68 @@
       items.push({ id, qty: q >= 1 && q <= 99 ? q : 1 });
     };
 
-    const rows = doc.querySelectorAll('.cart-bucket-lineitem, [data-test-id="cart-item"], [data-testid="cart-item"], .cart-bucket .listsummary, [data-test-id="cart-bucket"] li');
+    const rows = doc.querySelectorAll('.cart-bucket-lineitem, [data-test-id="cart-item"], [data-testid="cart-item"], [data-test-id="cart-line-item"], [data-testid="cart-line-item"], .cart-bucket .listsummary, [data-test-id="cart-bucket"] li, [data-testid="cart-bucket"] li');
     for (const row of rows) {
       if (isEx(row)) continue;
-      const a = row.querySelector('a[href*="/itm/"]');
-      if (!a) continue;
-      const m = String(a.getAttribute('href') || a.href || '').match(/\/itm\/(?:[^/?#]+\/)?(\d{9,15})/i);
-      if (!m) continue;
-      const sel = row.querySelector('select[data-test-id="qty-dropdown"], select[aria-label*="Quantity" i], select[name*="qty" i], select');
-      const qv = sel ? sel.value : 1;
-      pushItem(m[1], qv);
+      const rid = getIdFromNode(row);
+      if (!rid) continue;
+      const sel = row.querySelector ? row.querySelector('select[data-test-id="qty-dropdown"], select[aria-label*="Quantity" i], select[name*="qty" i], select') : null;
+      pushItem(rid, sel ? sel.value : 1);
+    }
+
+    const btns = doc.querySelectorAll('button, a, [role="button"], [data-test-id*="save-for-later" i]');
+    for (const btn of btns) {
+      const bt = (btn.textContent || '').trim();
+      const dtid = String((btn.getAttribute && (btn.getAttribute('data-test-id') || btn.getAttribute('data-testid'))) || '');
+      if (!(/^save for later$/i.test(bt) || /save[-_]?for[-_]?later/i.test(dtid))) continue;
+      let cur = btn.parentElement;
+      let step = 0;
+      while (cur && step < 8) {
+        if (isEx(cur)) break;
+        const cid = getIdFromNode(cur);
+        const linkCnt = cur.querySelectorAll ? cur.querySelectorAll('a[href*="/itm/"]').length : 0;
+        if (cid && linkCnt <= 6) {
+          const csel = cur.querySelector ? cur.querySelector('select[data-test-id="qty-dropdown"], select[aria-label*="Quantity" i], select[name*="qty" i], select') : null;
+          pushItem(cid, csel ? csel.value : 1);
+          break;
+        }
+        cur = cur.parentElement;
+        step++;
+      }
     }
 
     if (!items.length) {
-      const links = doc.querySelectorAll('main a[href*="/itm/"], #mainContent a[href*="/itm/"], .app-cart a[href*="/itm/"], a[href*="/itm/"]');
+      let cutHeading = null;
+      for (const h of doc.querySelectorAll('h2, h3')) {
+        if (hdRe.test((h.textContent || '').trim())) {
+          cutHeading = h;
+          break;
+        }
+      }
+      const links = doc.querySelectorAll('main a[href*="/itm/"], #mainContent a[href*="/itm/"], .app-cart a[href*="/itm/"], a[href*="/itm/"], main a[href*="item="], #mainContent a[href*="item="], a[href*="item="]');
       for (const lk of links) {
         if (isEx(lk)) continue;
-        const m = String(lk.getAttribute('href') || lk.href || '').match(/\/itm\/(?:[^/?#]+\/)?(\d{9,15})/i);
-        if (m) pushItem(m[1], 1);
+        if (cutHeading && cutHeading.compareDocumentPosition && (cutHeading.compareDocumentPosition(lk) & 4)) continue;
+        const lid = getIdFromNode(lk);
+        if (lid) pushItem(lid, 1);
+      }
+    }
+
+    if (!items.length) {
+      for (const flk of doc.querySelectorAll('a[href*="/itm/"], a[href*="item="]')) {
+        let p = flk;
+        let skipFb = false;
+        while (p && p.nodeType === 1) {
+          const pt = (p.tagName || '').toUpperCase();
+          if (pt === 'HEADER' || pt === 'FOOTER' || pt === 'NAV' || pt === 'ASIDE') { skipFb = true; break; }
+          const pcls = typeof p.className === 'string' ? p.className : '';
+          const pmk = `${p.id || ''} ${pcls} ${p.getAttribute('data-test-id') || ''} ${p.getAttribute('data-testid') || ''}`;
+          if (/saved[-_]?for[-_]?later|savedforlater/i.test(pmk)) { skipFb = true; break; }
+          p = p.parentElement;
+        }
+        if (skipFb) continue;
+        const fid = getIdFromNode(flk);
+        if (fid) pushItem(fid, 1);
       }
     }
 

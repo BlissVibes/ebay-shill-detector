@@ -78,7 +78,7 @@
     }
   });
 
-  const DEFAULT_CALC_BASE = 'https://pokemon-bulk-simulator.vercel.app/candidates';
+  const DEFAULT_CALC_BASE = 'https://pokebounty.vercel.app/candidates';
   function sendMsgToTab(tabId, msg) {
     if (isPromiseApi) return api.tabs.sendMessage(tabId, msg);
     return new Promise((resolve, reject) => {
